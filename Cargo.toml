@@ -3,7 +3,6 @@ name = "glint"
 version = "0.2.0"
 edition = "2021"
 description = "A fast, lightweight screenshot and annotation tool for Windows"
-license = "MIT"
 build = "build.rs"
 
 [lib]
