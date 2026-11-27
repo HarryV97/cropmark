@@ -3,18 +3,18 @@
 //!
 //!     cargo run --example frames [-- <scale>]
 
-use glint::color::Rgba;
-use glint::draw::Canvas;
-use glint::editor::{Editor, Tool};
-use glint::encode::{encode_png, PngSpeed};
-use glint::font::Fonts;
-use glint::geom::{RectF, RectI};
-use glint::image::Image;
-use glint::input::{Button, Event, Key, Mods};
-use glint::overlay::Overlay;
-use glint::settings::Settings;
-use glint::settings_ui::{Page, SettingsUi};
-use glint::update::{UpdateInfo, UpdateStatus};
+use cropmark::color::Rgba;
+use cropmark::draw::Canvas;
+use cropmark::editor::{Editor, Tool};
+use cropmark::encode::{encode_png, PngSpeed};
+use cropmark::font::Fonts;
+use cropmark::geom::{RectF, RectI};
+use cropmark::image::Image;
+use cropmark::input::{Button, Event, Key, Mods};
+use cropmark::overlay::Overlay;
+use cropmark::settings::Settings;
+use cropmark::settings_ui::{Page, SettingsUi};
+use cropmark::update::{UpdateInfo, UpdateStatus};
 use std::rc::Rc;
 
 /// A stand-in for a real screen capture: wallpaper, a light app window and a dark one.
@@ -193,7 +193,7 @@ fn main() {
 
     // Closing with unsaved edits asks for a name.
     rig.ed.handle(Event::KeyDown(Key::Char('1')), Mods::CTRL);
-    rig.ed.set_name("Glint 2026-11-27 14.03.22");
+    rig.ed.set_name("Cropmark 2026-11-27 14.03.22");
     rig.ed.set_save_hint("Pictures\\Screenshots and 1 more folder");
     rig.ed.request_close();
     for c in "export button bug".chars() {
@@ -248,7 +248,7 @@ fn main() {
     ] {
         ui.set_page(page);
         if page == Page::Shortcuts {
-            ui.set_hotkey_errors(vec![(glint::settings::HotkeyId::Window, "Already used by another program".into())]);
+            ui.set_hotkey_errors(vec![(cropmark::settings::HotkeyId::Window, "Already used by another program".into())]);
         }
         if page == Page::About {
             ui.set_update_status(UpdateStatus::Available(UpdateInfo { version: "0.3.0".into(), build: 21, ..Default::default() }));

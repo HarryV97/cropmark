@@ -15,13 +15,13 @@ mod settings_win;
 mod toast_win;
 mod util;
 
-use glint::draw::Canvas;
-use glint::encode::{decode_png, encode_png, PngSpeed};
-use glint::font::Fonts;
-use glint::geom::RectI;
-use glint::image::Image;
-use glint::settings::{parse_hotkey, HotkeyId, Hotkeys, Settings};
-use glint::update::{describe, is_newer, parse_manifest, UpdateInfo, UpdateStatus};
+use cropmark::draw::Canvas;
+use cropmark::encode::{decode_png, encode_png, PngSpeed};
+use cropmark::font::Fonts;
+use cropmark::geom::RectI;
+use cropmark::image::Image;
+use cropmark::settings::{parse_hotkey, HotkeyId, Hotkeys, Settings};
+use cropmark::update::{describe, is_newer, parse_manifest, UpdateInfo, UpdateStatus};
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -52,14 +52,17 @@ use windows_sys::Win32::UI::Shell::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-pub const APP_NAME: &str = "Glint";
-const MAIN_CLASS: &str = "GlintMain";
-const MUTEX_NAME: &str = "Local\\GlintSingleInstance";
+pub const APP_NAME: &str = "Cropmark";
+const MAIN_CLASS: &str = "CropmarkMain";
+/// What the app was called before version 0.3, so an existing install carries over.
+const OLD_APP_NAME: &str = "Glint";
+const OLD_MAIN_CLASS: &str = "GlintMain";
+const MUTEX_NAME: &str = "Local\\CropmarkSingleInstance";
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 
 /// Where the update check looks unless the settings file names another address.
-const DEFAULT_UPDATE_URL: &str = "https://github.com/HarryV97/shottr-for-window/releases/latest/download/version.json";
-const RELEASES_PAGE: &str = "https://github.com/HarryV97/shottr-for-window/releases/latest";
+const DEFAULT_UPDATE_URL: &str = "https://github.com/HarryV97/cropmark/releases/latest/download/version.json";
+const RELEASES_PAGE: &str = "https://github.com/HarryV97/cropmark/releases/latest";
 
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_RUN_QUEUE: u32 = WM_APP + 2;
@@ -144,7 +147,7 @@ pub fn app<R>(f: impl FnOnce(&mut App) -> R) -> R {
 }
 
 pub fn version_text() -> String {
-    describe(glint::VERSION, glint::build_number())
+    describe(cropmark::VERSION, cropmark::build_number())
 }
 
 // ---- settings -----------------------------------------------------------------------------
@@ -172,10 +175,48 @@ fn load_settings() -> Settings {
             s
         }
         Err(_) => {
-            let s = Settings::default();
+            // Nothing saved under this name yet: adopt the settings of the previous name if any.
+            let old = PathBuf::from(std::env::var("APPDATA").unwrap_or_else(|_| ".".into())).join(OLD_APP_NAME).join("settings.json");
+            let s = match std::fs::read_to_string(old) {
+                Ok(text) => Settings::load(&text).0,
+                Err(_) => Settings::default(),
+            };
             store_settings(&s);
             s
         }
+    }
+}
+
+/// If the app is still running under its previous name, ask it to quit and wait for it to go.
+/// Two copies would otherwise fight over the same global shortcuts.
+unsafe fn retire_previous_app() {
+    let class = wide(OLD_MAIN_CLASS);
+    let hwnd = FindWindowW(class.as_ptr(), null());
+    if hwnd.is_null() {
+        return;
+    }
+    let mut bytes = b"quit".to_vec();
+    let cds = COPYDATASTRUCT { dwData: 1, cbData: bytes.len() as u32, lpData: bytes.as_mut_ptr() as _ };
+    SendMessageW(hwnd, WM_COPYDATA, 0, &cds as *const _ as LPARAM);
+    for _ in 0..30 {
+        if FindWindowW(class.as_ptr(), null()).is_null() {
+            break;
+        }
+        Sleep(100);
+    }
+}
+
+/// "Start with Windows" set up under the previous name would launch the old file: point it here.
+unsafe fn adopt_previous_autostart() {
+    let Some(key) = open_run_key(KEY_QUERY_VALUE | KEY_SET_VALUE) else { return };
+    let old = wide(OLD_APP_NAME);
+    let had_old = RegQueryValueExW(key, old.as_ptr(), null(), null_mut(), null_mut(), null_mut()) == 0;
+    if had_old {
+        RegDeleteValueW(key, old.as_ptr());
+    }
+    RegCloseKey(key);
+    if had_old {
+        set_autostart(true);
     }
 }
 
@@ -237,7 +278,7 @@ pub fn save_hint() -> String {
     }
 }
 
-/// `Glint 2026-11-27 14.03.22`: sorts chronologically and is legal on every filesystem.
+/// `Cropmark 2026-11-27 14.03.22`: sorts chronologically and is legal on every filesystem.
 pub fn default_base_name() -> String {
     unsafe {
         let mut t = std::mem::zeroed();
@@ -366,7 +407,7 @@ unsafe fn make_icon(size: i32) -> HICON {
     {
         let px = surf.pixels();
         px.fill(0);
-        glint::icons::draw_app_icon(&mut Canvas::new(px, size, size), size);
+        cropmark::icons::draw_app_icon(&mut Canvas::new(px, size, size), size);
     }
     let color = surf.into_bitmap();
     let mask = CreateBitmap(size, size, 1, 1, null());
@@ -619,7 +660,7 @@ pub unsafe fn finish_capture(img: Image, screen_rect: RectI, is_area: bool) {
 pub unsafe fn start_ocr(img: Image) {
     let (main, keep_breaks) = app(|a| (a.main as isize, a.settings.ocr_keep_line_breaks));
     std::thread::spawn(move || {
-        let result = glint::ocr::recognize(&img, keep_breaks);
+        let result = cropmark::ocr::recognize(&img, keep_breaks);
         let ptr = Box::into_raw(Box::new(result));
         unsafe {
             if PostMessageW(main as HWND, WM_OCR_DONE, 0, ptr as isize) == 0 {
@@ -650,7 +691,7 @@ fn fetch_manifest(url: &str) -> Result<UpdateInfo, String> {
     if !url.starts_with("https://") && !local {
         return Err("the update address must start with https://".into());
     }
-    let tmp = std::env::temp_dir().join(format!("glint-update-{}.json", std::process::id()));
+    let tmp = std::env::temp_dir().join(format!("cropmark-update-{}.json", std::process::id()));
     // A changing query string keeps Windows from answering out of its download cache.
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let full = format!("{url}{}t={stamp}", if url.contains('?') { '&' } else { '?' });
@@ -693,7 +734,7 @@ pub unsafe fn check_updates() {
 
 unsafe fn update_done(result: Result<UpdateInfo, String>) {
     let status = match result {
-        Ok(info) if is_newer(glint::VERSION, glint::build_number(), &info) => UpdateStatus::Available(info),
+        Ok(info) if is_newer(cropmark::VERSION, cropmark::build_number(), &info) => UpdateStatus::Available(info),
         Ok(_) => UpdateStatus::UpToDate,
         Err(e) => UpdateStatus::Failed(e),
     };
@@ -710,7 +751,7 @@ unsafe fn update_done(result: Result<UpdateInfo, String>) {
         }
     });
     if let Some(version) = announce {
-        notify("A Glint update is available", &format!("Version {version} is ready. Open the tray menu to download it."));
+        notify("A Cropmark update is available", &format!("Version {version} is ready. Open the tray menu to download it."));
     }
     settings_win::refresh_update();
 }
@@ -926,12 +967,14 @@ pub fn run() {
 
         // The file and folder dialogs are COM objects that expect a single-threaded apartment.
         CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);
+        retire_previous_app();
+        adopt_previous_autostart();
 
         let hinst = GetModuleHandleW(null());
         let Some(fonts) = Fonts::load_system() else {
             MessageBoxW(
                 null_mut(),
-                wide("No usable system font was found, so Glint cannot draw its interface.").as_ptr(),
+                wide("No usable system font was found, so Cropmark cannot draw its interface.").as_ptr(),
                 wide(APP_NAME).as_ptr(),
                 MB_ICONERROR,
             );

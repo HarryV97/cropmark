@@ -139,7 +139,7 @@ mod tests {
 
     #[test]
     fn typing_into_a_fresh_field_replaces_the_suggestion() {
-        let mut f = TextField::new("Glint 2026-11-27 14.03.22");
+        let mut f = TextField::new("Cropmark 2026-11-27 14.03.22");
         for c in "login bug".chars() {
             f.insert(c);
         }

@@ -3,17 +3,17 @@
 
 use super::util::{drop_state, set_state, state, wide, Surface};
 use super::{app, clipboard, default_base_name, plan_save, saver, submit_save};
-use glint::color::Rgba;
-use glint::draw::Canvas;
-use glint::geom::RectI;
-use glint::image::{blit_scaled, Image};
+use cropmark::color::Rgba;
+use cropmark::draw::Canvas;
+use cropmark::geom::RectI;
+use cropmark::image::{blit_scaled, Image};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{BeginPaint, BitBlt, EndPaint, InvalidateRect, PAINTSTRUCT, SRCCOPY};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-const CLASS: &str = "GlintPin";
+const CLASS: &str = "CropmarkPin";
 const M_COPY: usize = 1;
 const M_SAVE: usize = 2;
 const M_CLOSE: usize = 3;
@@ -43,7 +43,7 @@ pub unsafe fn create(img: Image, at: (i32, i32)) {
     let hwnd = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
         wide(CLASS).as_ptr(),
-        wide("Glint pin").as_ptr(),
+        wide("Cropmark pin").as_ptr(),
         WS_POPUP,
         at.0,
         at.1,

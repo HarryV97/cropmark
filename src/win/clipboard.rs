@@ -6,8 +6,8 @@
 //! (delayed rendering). That keeps "Esc to copy and close" instant even for a 4K capture.
 
 use super::util::wide;
-use glint::encode::{encode_png, PngSpeed};
-use glint::image::Image;
+use cropmark::encode::{encode_png, PngSpeed};
+use cropmark::image::Image;
 use std::cell::RefCell;
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{GlobalFree, HWND};

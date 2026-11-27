@@ -10,5 +10,5 @@ fn main() {
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("Glint is a Windows application. On other platforms only the library and its tests build.");
+    eprintln!("Cropmark is a Windows application. On other platforms only the library and its tests build.");
 }

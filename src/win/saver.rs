@@ -5,8 +5,8 @@
 //! A single queue also keeps writes in order: if a capture is auto-saved and then saved again
 //! with edits a moment later, the edited version is guaranteed to be the one left on disk.
 
-use glint::encode::{encode_png, PngSpeed};
-use glint::image::Image;
+use cropmark::encode::{encode_png, PngSpeed};
+use cropmark::image::Image;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Sender};
 use std::thread::JoinHandle;

@@ -2,7 +2,7 @@
  *
  * Rust's standard library imports ProcessPrng from this DLL. Every supported Windows has it,
  * but Wine 8 does not, so the app will not start there. Build this and drop it next to
- * glint.exe to run the Windows binary under Wine for testing. Never ship it. */
+ * cropmark.exe to run the Windows binary under Wine for testing. Never ship it. */
 #include <windows.h>
 #include <stdlib.h>
 

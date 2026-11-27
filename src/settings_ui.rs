@@ -476,7 +476,7 @@ impl SettingsUi {
 
         self.section(cv, l, "File names");
         self.note(cv, l, "Pictures are named by date and time, for example", FG_DIM);
-        self.note(cv, l, "Glint 2026-11-27 14.03.22.png", FG);
+        self.note(cv, l, "Cropmark 2026-11-27 14.03.22.png", FG);
         self.note(cv, l, "You can give a picture its own name when saving it from the editor.", FG_DIM);
     }
 
@@ -580,7 +580,7 @@ impl SettingsUi {
         let mut px = vec![0u8; (size * size * 4) as usize];
         crate::icons::draw_app_icon(&mut Canvas::new(&mut px, size, size), size);
         blit_alpha(cv, &px, size, icon.x.round() as i32, icon.y.round() as i32);
-        cv.text(f, icon.right() + 16.0 * s, icon.y + 24.0 * s, "Glint", 20.0 * s, true, FG);
+        cv.text(f, icon.right() + 16.0 * s, icon.y + 24.0 * s, "Cropmark", 20.0 * s, true, FG);
         cv.text(f, icon.right() + 16.0 * s, icon.y + 46.0 * s, &format!("Version {}", self.version), 13.0 * s, false, FG_DIM);
         l.y += 78.0 * s;
 
@@ -614,7 +614,7 @@ impl SettingsUi {
 
         self.section(cv, l, "About");
         self.note(cv, l, "A fast, lightweight screenshot and annotation tool.", FG);
-        self.note(cv, l, "Settings are stored in %APPDATA%\\Glint\\settings.json", FG_DIM);
+        self.note(cv, l, "Settings are stored in %APPDATA%\\Cropmark\\settings.json", FG_DIM);
     }
 
     // ---- row helpers ----------------------------------------------------------------------

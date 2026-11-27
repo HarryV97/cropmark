@@ -1,16 +1,16 @@
 [package]
-name = "glint"
-version = "0.2.0"
+name = "cropmark"
+version = "0.3.0"
 edition = "2021"
 description = "A fast, lightweight screenshot and annotation tool for Windows"
 build = "build.rs"
 
 [lib]
-name = "glint"
+name = "cropmark"
 path = "src/lib.rs"
 
 [[bin]]
-name = "glint"
+name = "cropmark"
 path = "src/main.rs"
 
 [dependencies]

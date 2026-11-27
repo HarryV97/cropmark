@@ -3,15 +3,15 @@
 
 use super::util::{drop_state, set_state, state, wide, Surface};
 use super::{app, capture};
-use glint::color::Rgba;
-use glint::draw::Canvas;
-use glint::geom::RectI;
+use cropmark::color::Rgba;
+use cropmark::draw::Canvas;
+use cropmark::geom::RectI;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{BeginPaint, BitBlt, CreateRoundRectRgn, EndPaint, SetWindowRgn, PAINTSTRUCT, SRCCOPY};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-const CLASS: &str = "GlintToast";
+const CLASS: &str = "CropmarkToast";
 const TIMER_HIDE: usize = 1;
 const SHOW_MS: u32 = 2400;
 const MAX_CHARS: usize = 96;
@@ -67,7 +67,7 @@ pub unsafe fn show(text: &str) {
     let hwnd = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT,
         wide(CLASS).as_ptr(),
-        wide("Glint").as_ptr(),
+        wide("Cropmark").as_ptr(),
         WS_POPUP,
         x,
         y,

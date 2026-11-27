@@ -6,9 +6,9 @@ use super::{
     app, apply_settings, autostart_enabled, capture, check_updates, default_save_dir_text, open_folder, open_update_page,
     pick_folder, register_hotkeys, set_autostart, unregister_hotkeys, version_text,
 };
-use glint::input::{Button, Event};
-use glint::settings::{MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_WIN};
-use glint::settings_ui::{SettingsAction, SettingsUi};
+use cropmark::input::{Button, Event};
+use cropmark::settings::{MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_WIN};
+use cropmark::settings_ui::{SettingsAction, SettingsUi};
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
@@ -19,7 +19,7 @@ use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-const CLASS: &str = "GlintSettings";
+const CLASS: &str = "CropmarkSettings";
 /// Fixed-size window: a title bar with close and minimise, no resizing.
 const STYLE: u32 = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
 const VK_SNAPSHOT: u32 = 0x2C;
@@ -62,7 +62,7 @@ pub unsafe fn open() {
     let (w, h) = (rc.right - rc.left, rc.bottom - rc.top);
     let x = mon.work.x + (mon.work.w - w) / 2;
     let y = mon.work.y + (mon.work.h - h) / 2;
-    let hwnd = CreateWindowExW(0, wide(CLASS).as_ptr(), wide("Glint settings").as_ptr(), STYLE, x, y, w, h, null_mut(), null_mut(), hinst, null());
+    let hwnd = CreateWindowExW(0, wide(CLASS).as_ptr(), wide("Cropmark settings").as_ptr(), STYLE, x, y, w, h, null_mut(), null_mut(), hinst, null());
     if hwnd.is_null() {
         return;
     }

@@ -1,7 +1,7 @@
 //! Small Win32 helpers shared by the windows.
 
-use glint::geom::RectI;
-use glint::input::{Key, Mods};
+use cropmark::geom::RectI;
+use cropmark::input::{Key, Mods};
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::ptr::null_mut;

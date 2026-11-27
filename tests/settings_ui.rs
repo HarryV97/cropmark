@@ -1,9 +1,9 @@
 //! Behavioural tests for the settings window, driven by clicking what it actually drew.
 
-use glint::font::Fonts;
-use glint::input::{Button, Event, Key, Mods};
-use glint::settings::{HotkeyId, OnClose, Settings, MOD_ALT, MOD_CTRL, MOD_SHIFT};
-use glint::settings_ui::{Page, SettingsAction, SettingsUi};
+use cropmark::font::Fonts;
+use cropmark::input::{Button, Event, Key, Mods};
+use cropmark::settings::{HotkeyId, OnClose, Settings, MOD_ALT, MOD_CTRL, MOD_SHIFT};
+use cropmark::settings_ui::{Page, SettingsAction, SettingsUi};
 use std::rc::Rc;
 
 struct Rig {

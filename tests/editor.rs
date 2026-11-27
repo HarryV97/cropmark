@@ -1,13 +1,13 @@
 //! Behavioural tests for the editor, driven through the same event API the Windows shell uses.
 
-use glint::color::Rgba;
-use glint::doc::Shape;
-use glint::editor::{scan_extent, Action, Editor, Tool};
-use glint::font::Fonts;
-use glint::geom::{Pt, RectF, RectI};
-use glint::image::Image;
-use glint::input::{Button, Event, Key, Mods};
-use glint::settings::OnClose;
+use cropmark::color::Rgba;
+use cropmark::doc::Shape;
+use cropmark::editor::{scan_extent, Action, Editor, Tool};
+use cropmark::font::Fonts;
+use cropmark::geom::{Pt, RectF, RectI};
+use cropmark::image::Image;
+use cropmark::input::{Button, Event, Key, Mods};
+use cropmark::settings::OnClose;
 use std::rc::Rc;
 
 const W: i32 = 900;
@@ -193,12 +193,12 @@ fn escape_can_be_set_to_close_without_copying() {
 #[test]
 fn closing_an_edited_picture_offers_to_save_it_under_a_name() {
     let Some((mut ed, o)) = editor() else { return };
-    ed.set_name("Glint 2026-11-27 14.03.22");
+    ed.set_name("Cropmark 2026-11-27 14.03.22");
     ed.mark_saved(); // the raw capture was auto-saved
     ed.set_tool(Tool::Rect);
     drag(&mut ed, o, (50.0, 40.0), (150.0, 120.0));
     assert!(ed.has_unsaved_changes());
-    assert_eq!(ed.title(), "Glint 2026-11-27 14.03.22 •");
+    assert_eq!(ed.title(), "Cropmark 2026-11-27 14.03.22 •");
 
     key(&mut ed, Key::Escape, Mods::NONE);
     assert_eq!(ed.selection(), None, "first Esc only deselects");

@@ -2,9 +2,9 @@
 
 use super::util::{drop_state, key_from_vk, lparam_xy, mods, set_state, state, wide, Surface};
 use super::{app, capture, finish_capture, notify, start_ocr};
-use glint::geom::RectI;
-use glint::input::{Button, Event, Key, Mods};
-use glint::overlay::{Overlay, OverlayAction};
+use cropmark::geom::RectI;
+use cropmark::input::{Button, Event, Key, Mods};
+use cropmark::overlay::{Overlay, OverlayAction};
 use std::cell::RefCell;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
@@ -12,7 +12,7 @@ use windows_sys::Win32::Graphics::Gdi::{BeginPaint, BitBlt, EndPaint, GetDC, Rel
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-const CLASS: &str = "GlintOverlay";
+const CLASS: &str = "CropmarkOverlay";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -74,7 +74,7 @@ pub unsafe fn start(mode: Mode) {
     let hwnd = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
         wide(CLASS).as_ptr(),
-        wide("Glint capture").as_ptr(),
+        wide("Cropmark capture").as_ptr(),
         WS_POPUP,
         origin.0,
         origin.1,

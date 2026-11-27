@@ -1,4 +1,4 @@
-//! Glint: a fast, lightweight screenshot and annotation tool.
+//! Cropmark: a fast, lightweight screenshot and annotation tool.
 //!
 //! Everything in this library is platform-independent and renders in software, so the whole UI
 //! can be driven and inspected headlessly. The Windows shell lives in the binary.
@@ -27,5 +27,5 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Number of the automated build this binary came from, or 0 for a local build.
 pub fn build_number() -> u64 {
-    env!("GLINT_BUILD").parse().unwrap_or(0)
+    env!("CROPMARK_BUILD").parse().unwrap_or(0)
 }

@@ -1,11 +1,11 @@
-//! Regenerates `assets/glint.ico` from the icon drawing code.
+//! Regenerates `assets/cropmark.ico` from the icon drawing code.
 //!
 //!     cargo run --example make_icon
 
-use glint::draw::Canvas;
-use glint::encode::{encode_png, PngSpeed};
-use glint::icons::draw_app_icon;
-use glint::image::Image;
+use cropmark::draw::Canvas;
+use cropmark::encode::{encode_png, PngSpeed};
+use cropmark::icons::draw_app_icon;
+use cropmark::image::Image;
 
 fn render(size: u32) -> Image {
     let mut img = Image::new(size, size);
@@ -62,7 +62,7 @@ fn main() {
         ico.extend_from_slice(data);
     }
     std::fs::create_dir_all("assets").unwrap();
-    std::fs::write("assets/glint.ico", &ico).unwrap();
-    std::fs::write("assets/glint-256.png", encode_png(&render(256), PngSpeed::Small).unwrap()).unwrap();
-    println!("wrote assets/glint.ico ({} bytes, {} sizes)", ico.len(), entries.len());
+    std::fs::write("assets/cropmark.ico", &ico).unwrap();
+    std::fs::write("assets/cropmark-256.png", encode_png(&render(256), PngSpeed::Small).unwrap()).unwrap();
+    println!("wrote assets/cropmark.ico ({} bytes, {} sizes)", ico.len(), entries.len());
 }

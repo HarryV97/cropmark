@@ -1,8 +1,8 @@
 //! Screen capture and the desktop geometry that goes with it.
 
 use super::util::{rect_from, Surface};
-use glint::geom::RectI;
-use glint::image::Image;
+use cropmark::geom::RectI;
+use cropmark::image::Image;
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};

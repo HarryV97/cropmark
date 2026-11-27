@@ -2,10 +2,10 @@
 
 use super::util::{drop_state, key_from_vk, lparam_xy, mods, set_state, state, wide, Surface};
 use super::{app, capture, clipboard, pin, plan_save, save_as, save_hint, saved_message, saver, start_ocr, submit_save, APP_NAME};
-use glint::editor::{Action, Editor};
-use glint::geom::RectI;
-use glint::image::Image;
-use glint::input::{Button, Cursor, Event};
+use cropmark::editor::{Action, Editor};
+use cropmark::geom::RectI;
+use cropmark::image::Image;
+use cropmark::input::{Button, Cursor, Event};
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::ffi::c_void;
@@ -22,7 +22,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-const CLASS: &str = "GlintEditor";
+const CLASS: &str = "CropmarkEditor";
 const TIMER_TICK: usize = 1;
 pub const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
 pub const WM_MOUSELEAVE: u32 = 0x02A3;

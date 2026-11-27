@@ -37,11 +37,11 @@ jobs:
           set -o pipefail
           cargo build --release 2>&1 | tee build.log
 
-      - name: Upload glint.exe
+      - name: Upload cropmark.exe
         uses: actions/upload-artifact@v4
         with:
-          name: glint-windows-x64
-          path: target/release/glint.exe
+          name: cropmark-windows-x64
+          path: target/release/cropmark.exe
           if-no-files-found: error
 
       # version.json is what the app's update check downloads to learn about newer builds.
@@ -61,9 +61,9 @@ jobs:
         run: |
           gh release delete latest --yes --cleanup-tag || true
           sleep 3
-          gh release create latest target/release/glint.exe version.json \
+          gh release create latest target/release/cropmark.exe version.json \
             --target "$GITHUB_SHA" \
-            --title "Glint $VERSION (build $GITHUB_RUN_NUMBER)" \
+            --title "Cropmark $VERSION (build $GITHUB_RUN_NUMBER)" \
             --notes "Automatic build of commit $GITHUB_SHA. Unsigned: Windows will ask before running it."
 
       # Logs and the built .exe go to a throwaway branch so a failed build can be diagnosed
@@ -73,13 +73,13 @@ jobs:
         run: |
           mkdir ci-output
           cp test.log build.log version.json ci-output/ 2>/dev/null || true
-          cp target/release/glint.exe ci-output/ 2>/dev/null || true
+          cp target/release/cropmark.exe ci-output/ 2>/dev/null || true
           {
             echo "status: ${{ job.status }}"
             echo "commit: $GITHUB_SHA"
             echo "run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
             rustc --version
-            [ -f ci-output/glint.exe ] && sha256sum ci-output/glint.exe && ls -l ci-output/glint.exe
+            [ -f ci-output/cropmark.exe ] && sha256sum ci-output/cropmark.exe && ls -l ci-output/cropmark.exe
           } > ci-output/status.txt 2>&1 || true
           cd ci-output
           git init -q -b ci-output
