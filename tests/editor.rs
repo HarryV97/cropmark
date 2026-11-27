@@ -1,0 +1,254 @@
+//! Behavioural tests for the editor, driven through the same event API the Windows shell uses.
+
+use glint::color::Rgba;
+use glint::doc::Shape;
+use glint::editor::{scan_extent, Action, Editor, Tool};
+use glint::font::Fonts;
+use glint::geom::{Pt, RectF, RectI};
+use glint::image::Image;
+use glint::input::{Button, Event, Key, Mods};
+use std::rc::Rc;
+
+const W: i32 = 900;
+const H: i32 = 600;
+
+/// A 400 x 300 white image shown at 100%, so image (0,0) sits at a known view position.
+fn editor() -> Option<(Editor, Pt)> {
+    let fonts = Rc::new(Fonts::load_system()?);
+    let mut ed = Editor::new(Image::filled(400, 300, Rgba::WHITE), fonts, 1.0);
+    ed.resize(W, H, 1.0);
+    assert_eq!(ed.zoom(), 1.0);
+    // Canvas is the window minus a 46 px toolbar and a 34 px bottom bar.
+    let origin = Pt::new((W as f32 - 400.0) / 2.0, 46.0 + (H as f32 - 80.0 - 300.0) / 2.0);
+    Some((ed, origin))
+}
+
+fn drag(ed: &mut Editor, o: Pt, from: (f32, f32), to: (f32, f32)) {
+    let (ax, ay, bx, by) = (o.x + from.0, o.y + from.1, o.x + to.0, o.y + to.1);
+    ed.handle(Event::MouseMove { x: ax, y: ay }, Mods::NONE);
+    ed.handle(Event::MouseDown { button: Button::Left, x: ax, y: ay }, Mods::NONE);
+    ed.handle(Event::MouseMove { x: (ax + bx) / 2.0, y: (ay + by) / 2.0 }, Mods::NONE);
+    ed.handle(Event::MouseMove { x: bx, y: by }, Mods::NONE);
+    ed.handle(Event::MouseUp { button: Button::Left, x: bx, y: by }, Mods::NONE);
+}
+
+fn key(ed: &mut Editor, k: Key, mods: Mods) {
+    ed.handle(Event::KeyDown(k), mods);
+    ed.handle(Event::KeyUp(k), mods);
+}
+
+#[test]
+fn drawing_adds_an_item_and_undo_redo_round_trips() {
+    let Some((mut ed, o)) = editor() else { return };
+    ed.set_tool(Tool::Rect);
+    drag(&mut ed, o, (50.0, 40.0), (150.0, 120.0));
+    assert_eq!(ed.doc.items.len(), 1);
+    assert_eq!(ed.doc.items[0].shape, Shape::Rect { r: RectF::new(50.0, 40.0, 100.0, 80.0) });
+    assert_eq!(ed.selection(), Some(0), "a new shape stays selected so it can be adjusted");
+
+    key(&mut ed, Key::Char('Z'), Mods::CTRL);
+    assert!(ed.doc.items.is_empty());
+    key(&mut ed, Key::Char('Y'), Mods::CTRL);
+    assert_eq!(ed.doc.items.len(), 1);
+    key(&mut ed, Key::Char('Z'), Mods::CTRL);
+    key(&mut ed, Key::Char('Z'), Mods::CTRL_SHIFT);
+    assert_eq!(ed.doc.items.len(), 1, "Ctrl+Shift+Z redoes too");
+}
+
+#[test]
+fn a_click_without_a_drag_draws_nothing_and_leaves_no_undo_step() {
+    let Some((mut ed, o)) = editor() else { return };
+    ed.set_tool(Tool::Arrow);
+    drag(&mut ed, o, (50.0, 50.0), (150.0, 90.0));
+    drag(&mut ed, o, (300.0, 200.0), (300.0, 200.0));
+    assert_eq!(ed.doc.items.len(), 1);
+    key(&mut ed, Key::Char('Z'), Mods::CTRL);
+    assert!(ed.doc.items.is_empty(), "the stray click must not have consumed an undo step");
+}
+
+#[test]
+fn the_selected_shape_can_be_moved_resized_and_deleted() {
+    let Some((mut ed, o)) = editor() else { return };
+    ed.set_tool(Tool::Rect);
+    drag(&mut ed, o, (50.0, 40.0), (150.0, 120.0));
+    // Drag by the top edge: moves the whole rectangle.
+    drag(&mut ed, o, (80.0, 40.0), (100.0, 70.0));
+    assert_eq!(ed.doc.items[0].shape, Shape::Rect { r: RectF::new(70.0, 70.0, 100.0, 80.0) });
+    // Drag the bottom-right handle: resizes.
+    drag(&mut ed, o, (170.0, 150.0), (200.0, 200.0));
+    assert_eq!(ed.doc.items[0].shape, Shape::Rect { r: RectF::new(70.0, 70.0, 130.0, 130.0) });
+    assert_eq!(ed.doc.items.len(), 1, "adjusting must not start a second shape");
+
+    key(&mut ed, Key::Delete, Mods::NONE);
+    assert!(ed.doc.items.is_empty());
+    key(&mut ed, Key::Char('Z'), Mods::CTRL);
+    assert_eq!(ed.doc.items.len(), 1);
+}
+
+#[test]
+fn shift_constrains_lines_to_45_degrees() {
+    let Some((mut ed, o)) = editor() else { return };
+    ed.set_tool(Tool::Line);
+    let (ax, ay, bx, by) = (o.x + 50.0, o.y + 50.0, o.x + 250.0, o.y + 62.0);
+    ed.handle(Event::MouseDown { button: Button::Left, x: ax, y: ay }, Mods::SHIFT);
+    ed.handle(Event::MouseMove { x: bx, y: by }, Mods::SHIFT);
+    ed.handle(Event::MouseUp { button: Button::Left, x: bx, y: by }, Mods::SHIFT);
+    match &ed.doc.items[0].shape {
+        Shape::Line { a, b } => assert!((a.y - b.y).abs() < 0.01, "expected a level line, got {a:?} -> {b:?}"),
+        other => panic!("unexpected shape {other:?}"),
+    }
+}
+
+#[test]
+fn text_tool_types_edits_and_commits() {
+    let Some((mut ed, o)) = editor() else { return };
+    ed.set_tool(Tool::Text);
+    drag(&mut ed, o, (60.0, 60.0), (60.0, 60.0));
+    assert!(ed.is_editing_text());
+    for c in "Helo".chars() {
+        ed.handle(Event::Text(c), Mods::NONE);
+    }
+    // While typing, letters are text and must not switch tools.
+    key(&mut ed, Key::Char('R'), Mods::NONE);
+    assert_eq!(ed.tool(), Tool::Text);
+    key(&mut ed, Key::Left, Mods::NONE);
+    ed.handle(Event::Text('l'), Mods::NONE);
+    key(&mut ed, Key::Enter, Mods::NONE);
+    assert!(!ed.is_editing_text());
+    assert!(matches!(&ed.doc.items[0].shape, Shape::Text { text, .. } if text == "Hello"));
+
+    key(&mut ed, Key::Char('Z'), Mods::CTRL);
+    assert!(ed.doc.items.is_empty(), "the whole text entry is one undo step");
+}
+
+#[test]
+fn abandoning_empty_text_leaves_nothing_behind() {
+    let Some((mut ed, o)) = editor() else { return };
+    ed.set_tool(Tool::Text);
+    drag(&mut ed, o, (60.0, 60.0), (60.0, 60.0));
+    key(&mut ed, Key::Escape, Mods::NONE);
+    assert!(ed.doc.items.is_empty());
+    assert!(ed.take_actions().is_empty(), "Esc while typing must not close the editor");
+}
+
+#[test]
+fn counters_number_themselves() {
+    let Some((mut ed, o)) = editor() else { return };
+    ed.set_tool(Tool::Counter);
+    for x in [50.0, 120.0, 190.0] {
+        drag(&mut ed, o, (x, 80.0), (x, 80.0));
+    }
+    let ns: Vec<u32> = ed
+        .doc
+        .items
+        .iter()
+        .filter_map(|it| match it.shape {
+            Shape::Counter { n, .. } => Some(n),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ns, vec![1, 2, 3]);
+}
+
+#[test]
+fn marquee_then_enter_crops_and_undo_restores() {
+    let Some((mut ed, o)) = editor() else { return };
+    ed.set_tool(Tool::Select);
+    drag(&mut ed, o, (100.0, 50.0), (300.0, 200.0));
+    assert_eq!(ed.marquee(), Some(RectF::new(100.0, 50.0, 200.0, 150.0)));
+    key(&mut ed, Key::Enter, Mods::NONE);
+    assert_eq!(ed.doc.crop, Some(RectI::new(100, 50, 200, 150)));
+    let out = ed.output_image();
+    assert_eq!((out.w, out.h), (200, 150));
+    key(&mut ed, Key::Char('Z'), Mods::CTRL);
+    assert_eq!(ed.doc.crop, None);
+}
+
+#[test]
+fn copy_with_a_marquee_copies_only_that_region() {
+    let Some((mut ed, o)) = editor() else { return };
+    ed.set_tool(Tool::Select);
+    drag(&mut ed, o, (10.0, 10.0), (110.0, 60.0));
+    key(&mut ed, Key::Char('C'), Mods::CTRL);
+    let actions = ed.take_actions();
+    assert!(matches!(actions.as_slice(), [Action::Copy(img)] if (img.w, img.h) == (100, 50)));
+}
+
+#[test]
+fn escape_peels_back_one_layer_at_a_time_then_copies_and_closes() {
+    let Some((mut ed, o)) = editor() else { return };
+    ed.set_tool(Tool::Rect);
+    drag(&mut ed, o, (50.0, 40.0), (150.0, 120.0));
+    key(&mut ed, Key::Escape, Mods::NONE);
+    assert_eq!(ed.selection(), None, "first Esc only deselects");
+    assert!(ed.take_actions().is_empty());
+    key(&mut ed, Key::Escape, Mods::NONE);
+    let actions = ed.take_actions();
+    assert!(matches!(actions.as_slice(), [Action::Copy(_), Action::Close]), "second Esc copies and closes");
+}
+
+#[test]
+fn escape_can_be_set_to_close_without_copying() {
+    let Some((mut ed, _)) = editor() else { return };
+    ed.esc_copies = false;
+    key(&mut ed, Key::Escape, Mods::NONE);
+    assert!(matches!(ed.take_actions().as_slice(), [Action::Close]));
+}
+
+#[test]
+fn annotations_appear_in_the_exported_image() {
+    let Some((mut ed, o)) = editor() else { return };
+    ed.set_tool(Tool::Line);
+    drag(&mut ed, o, (20.0, 150.0), (380.0, 150.0));
+    let out = ed.output_image();
+    assert_eq!(out.pixel(200, 150), Some(Rgba::rgb(0xFF, 0x3B, 0x30)));
+    assert_eq!(out.pixel(200, 20), Some(Rgba::WHITE));
+}
+
+#[test]
+fn each_tool_remembers_its_own_colour() {
+    let Some((mut ed, o)) = editor() else { return };
+    ed.set_tool(Tool::Highlight);
+    drag(&mut ed, o, (20.0, 100.0), (200.0, 100.0));
+    ed.set_tool(Tool::Arrow);
+    drag(&mut ed, o, (20.0, 200.0), (200.0, 250.0));
+    assert_eq!(ed.doc.items[0].style.color, Rgba::rgb(0xFF, 0xCC, 0x00), "highlighter defaults to yellow");
+    assert_eq!(ed.doc.items[1].style.color, Rgba::rgb(0xFF, 0x3B, 0x30), "arrow keeps red");
+}
+
+#[test]
+fn wheel_zooms_about_the_cursor() {
+    let Some((mut ed, o)) = editor() else { return };
+    let (x, y) = (o.x + 100.0, o.y + 100.0);
+    ed.handle(Event::Wheel { delta: 1.0, x, y }, Mods::NONE);
+    assert_eq!(ed.zoom(), 1.5);
+    // The image point under the cursor must not have moved: draw there and check where it lands.
+    ed.set_tool(Tool::Counter);
+    ed.handle(Event::MouseDown { button: Button::Left, x, y }, Mods::NONE);
+    ed.handle(Event::MouseUp { button: Button::Left, x, y }, Mods::NONE);
+    match ed.doc.items[0].shape {
+        Shape::Counter { c, .. } => assert!(c.dist(Pt::new(100.0, 100.0)) < 1.0, "landed at {c:?}"),
+        _ => panic!("expected a counter"),
+    }
+    ed.handle(Event::KeyDown(Key::Char('0')), Mods::CTRL);
+    assert_eq!(ed.zoom(), 1.0);
+}
+
+#[test]
+fn ruler_scan_stops_at_colour_edges() {
+    let mut img = Image::filled(100, 40, Rgba::WHITE);
+    // A 30 px wide dark block from x = 40 to 69.
+    for y in 10..30 {
+        for x in 40..70 {
+            let i = (y * 100 + x) * 4;
+            img.data[i..i + 4].copy_from_slice(&[20, 20, 20, 255]);
+        }
+    }
+    let (a, b) = scan_extent(&img, img.rect(), 55, 20, true).unwrap();
+    assert_eq!((a.x, b.x), (40.0, 70.0));
+    let (a, b) = scan_extent(&img, img.rect(), 55, 20, false).unwrap();
+    assert_eq!((a.y, b.y), (10.0, 30.0));
+    // From the white margin the run extends to the block on one side and the image edge on the other.
+    let (a, b) = scan_extent(&img, img.rect(), 5, 20, true).unwrap();
+    assert_eq!((a.x, b.x), (0.0, 40.0));
+}

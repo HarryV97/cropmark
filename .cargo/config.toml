@@ -1,0 +1,8 @@
+# Cross-compiling from Linux uses the MinGW linker.
+[target.x86_64-pc-windows-gnu]
+linker = "x86_64-w64-mingw32-gcc"
+
+# Building on Windows with MSVC: link the C runtime statically so the .exe does not depend on
+# the Visual C++ redistributable being installed.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
