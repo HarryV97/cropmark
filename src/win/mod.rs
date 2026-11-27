@@ -666,7 +666,7 @@ fn fetch_manifest(url: &str) -> Result<UpdateInfo, String> {
     let too_big = std::fs::metadata(&tmp).map(|m| m.len() > 64 * 1024).unwrap_or(true);
     let text = if too_big { Err(()) } else { std::fs::read_to_string(&tmp).map_err(|_| ()) };
     let _ = std::fs::remove_file(&tmp);
-    parse_manifest(&text.map_err(|_| "the update information was not readable".to_string())?)
+    parse_manifest(&text.map_err(|_| "no update information was found at the update address".to_string())?)
 }
 
 /// Look for a newer build on a worker thread; the result arrives as `WM_UPDATE_DONE`.

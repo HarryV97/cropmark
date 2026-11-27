@@ -29,7 +29,7 @@ pub enum UpdateStatus {
 }
 
 pub fn parse_manifest(json: &str) -> Result<UpdateInfo, String> {
-    let mut info: UpdateInfo = serde_json::from_str(json).map_err(|_| "the update information was not readable".to_string())?;
+    let mut info: UpdateInfo = serde_json::from_str(json).map_err(|_| "no update information was found at the update address".to_string())?;
     if version_parts(&info.version).is_empty() {
         return Err("the update information has no version".into());
     }
