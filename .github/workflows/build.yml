@@ -6,9 +6,15 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   windows:
     runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
 
@@ -22,10 +28,14 @@ jobs:
           key: windows-cargo-${{ hashFiles('Cargo.lock') }}
 
       - name: Test
-        run: cargo test
+        run: |
+          set -o pipefail
+          cargo test 2>&1 | tee test.log
 
       - name: Build release
-        run: cargo build --release
+        run: |
+          set -o pipefail
+          cargo build --release 2>&1 | tee build.log
 
       - name: Upload glint.exe
         uses: actions/upload-artifact@v4
@@ -33,3 +43,39 @@ jobs:
           name: glint-windows-x64
           path: target/release/glint.exe
           if-no-files-found: error
+
+      # A fixed place to download the newest build: the "latest" release on the repo.
+      - name: Publish the "latest" release
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --yes --cleanup-tag || true
+          sleep 3
+          gh release create latest target/release/glint.exe \
+            --target "$GITHUB_SHA" \
+            --title "Latest build" \
+            --notes "Automatic build of commit $GITHUB_SHA. Unsigned: Windows will ask before running it."
+
+      # Logs and the built .exe go to a throwaway branch so a failed build can be diagnosed
+      # with nothing more than git access. The branch is replaced on every run.
+      - name: Save logs and binary to the ci-output branch
+        if: always() && github.event_name != 'pull_request'
+        run: |
+          mkdir ci-output
+          cp test.log build.log ci-output/ 2>/dev/null || true
+          cp target/release/glint.exe ci-output/ 2>/dev/null || true
+          {
+            echo "status: ${{ job.status }}"
+            echo "commit: $GITHUB_SHA"
+            echo "run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            rustc --version
+            [ -f ci-output/glint.exe ] && sha256sum ci-output/glint.exe && ls -l ci-output/glint.exe
+          } > ci-output/status.txt 2>&1 || true
+          cd ci-output
+          git init -q -b ci-output
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "CI output for $GITHUB_SHA"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" ci-output
