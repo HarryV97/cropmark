@@ -30,7 +30,7 @@ jobs:
       - name: Test
         run: |
           set -o pipefail
-          cargo test 2>&1 | tee test.log
+          cargo test -- --nocapture 2>&1 | tee test.log
 
       - name: Build release
         run: |
@@ -44,6 +44,15 @@ jobs:
           path: target/release/glint.exe
           if-no-files-found: error
 
+      # version.json is what the app's update check downloads to learn about newer builds.
+      - name: Describe the build
+        run: |
+          VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          printf '{"version":"%s","build":%s,"page":"%s/%s/releases/latest","notes":""}\n' \
+            "$VERSION" "$GITHUB_RUN_NUMBER" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" > version.json
+          cat version.json
+
       # A fixed place to download the newest build: the "latest" release on the repo.
       - name: Publish the "latest" release
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
@@ -52,9 +61,9 @@ jobs:
         run: |
           gh release delete latest --yes --cleanup-tag || true
           sleep 3
-          gh release create latest target/release/glint.exe \
+          gh release create latest target/release/glint.exe version.json \
             --target "$GITHUB_SHA" \
-            --title "Latest build" \
+            --title "Glint $VERSION (build $GITHUB_RUN_NUMBER)" \
             --notes "Automatic build of commit $GITHUB_SHA. Unsigned: Windows will ask before running it."
 
       # Logs and the built .exe go to a throwaway branch so a failed build can be diagnosed
@@ -63,7 +72,7 @@ jobs:
         if: always() && github.event_name != 'pull_request'
         run: |
           mkdir ci-output
-          cp test.log build.log ci-output/ 2>/dev/null || true
+          cp test.log build.log version.json ci-output/ 2>/dev/null || true
           cp target/release/glint.exe ci-output/ 2>/dev/null || true
           {
             echo "status: ${{ job.status }}"

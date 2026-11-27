@@ -12,6 +12,9 @@ use glint::geom::{RectF, RectI};
 use glint::image::Image;
 use glint::input::{Button, Event, Key, Mods};
 use glint::overlay::Overlay;
+use glint::settings::Settings;
+use glint::settings_ui::{Page, SettingsUi};
+use glint::update::{UpdateInfo, UpdateStatus};
 use std::rc::Rc;
 
 /// A stand-in for a real screen capture: wallpaper, a light app window and a dark one.
@@ -188,6 +191,18 @@ fn main() {
     rig.mv(z.0 + 40.0, z.1 + 20.0);
     rig.frame("08-editor-zoomed");
 
+    // Closing with unsaved edits asks for a name.
+    rig.ed.handle(Event::KeyDown(Key::Char('1')), Mods::CTRL);
+    rig.ed.set_name("Glint 2026-11-27 14.03.22");
+    rig.ed.set_save_hint("Pictures\\Screenshots and 1 more folder");
+    rig.ed.request_close();
+    for c in "export button bug".chars() {
+        rig.ed.handle(Event::Text(c), Mods::NONE);
+    }
+    rig.frame("13-editor-save-prompt");
+    rig.key(Key::Escape);
+    rig.ed.take_actions();
+
     // What copy/save would produce.
     rig.ed.handle(Event::KeyDown(Key::Char('1')), Mods::CTRL);
     let out = rig.ed.output_image();
@@ -215,4 +230,32 @@ fn main() {
     ov.handle(Event::KeyDown(Key::Space), Mods::NONE);
     ov.render(&mut buf);
     save("12-overlay-window-mode", &buf, sw, sh);
+
+    // ---- settings window ----
+    let (w, h) = SettingsUi::preferred_size(scale);
+    let mut settings = Settings::default();
+    settings.save_folders = vec!["D:\\Screenshots".into(), "C:\\Users\\alex\\OneDrive\\Work\\Bug reports\\2026\\Screenshots".into()];
+    let fonts = Rc::new(Fonts::load_system().unwrap());
+    let mut ui = SettingsUi::new(settings, true, "C:\\Users\\alex\\Pictures\\Screenshots".into(), "0.2.0 (build 14)", fonts, scale);
+    ui.resize(w, h, scale);
+    let mut buf = vec![0u8; (w * h * 4) as usize];
+    for (page, name) in [
+        (Page::General, "14-settings-general"),
+        (Page::Saving, "15-settings-saving"),
+        (Page::Shortcuts, "16-settings-shortcuts"),
+        (Page::Capture, "17-settings-capture"),
+        (Page::About, "18-settings-about"),
+    ] {
+        ui.set_page(page);
+        if page == Page::Shortcuts {
+            ui.set_hotkey_errors(vec![(glint::settings::HotkeyId::Window, "Already used by another program".into())]);
+        }
+        if page == Page::About {
+            ui.set_update_status(UpdateStatus::Available(UpdateInfo { version: "0.3.0".into(), build: 21, ..Default::default() }));
+        }
+        ui.render(&mut buf);
+        ui.handle(Event::MouseMove { x: 420.0 * scale, y: 148.0 * scale }, Mods::NONE);
+        ui.render(&mut buf);
+        save(name, &buf, w, h);
+    }
 }

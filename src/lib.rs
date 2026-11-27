@@ -13,5 +13,19 @@ pub mod geom;
 pub mod icons;
 pub mod image;
 pub mod input;
+#[cfg(windows)]
+pub mod ocr;
 pub mod overlay;
 pub mod settings;
+pub mod settings_ui;
+pub mod textfield;
+pub mod theme;
+pub mod update;
+
+/// Version from Cargo.toml.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Number of the automated build this binary came from, or 0 for a local build.
+pub fn build_number() -> u64 {
+    env!("GLINT_BUILD").parse().unwrap_or(0)
+}

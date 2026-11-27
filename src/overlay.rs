@@ -39,6 +39,8 @@ pub struct Overlay {
     sel: Option<RectI>,
     moving: bool,
     window_mode: bool,
+    /// The selection is for text recognition rather than a picture; only the hint differs.
+    text_mode: bool,
     lens: bool,
     first: bool,
     prev_sel: Option<RectI>,
@@ -59,6 +61,7 @@ impl Overlay {
             sel: None,
             moving: false,
             window_mode: false,
+            text_mode: false,
             lens,
             first: true,
             prev_sel: None,
@@ -76,6 +79,10 @@ impl Overlay {
 
     pub fn selection(&self) -> Option<RectI> {
         self.sel
+    }
+
+    pub fn set_text_mode(&mut self, on: bool) {
+        self.text_mode = on;
     }
 
     pub fn set_mouse(&mut self, x: i32, y: i32) {
@@ -225,7 +232,9 @@ impl Overlay {
         if self.anchor.is_some() || (self.sel.is_some() && !self.window_mode) {
             return None;
         }
-        let text = if self.window_mode {
+        let text = if self.text_mode {
+            "Drag over the text you want to copy   ·   Esc: cancel"
+        } else if self.window_mode {
             "Click a window to capture it   ·   Space: back to area   ·   Esc: cancel"
         } else {
             "Drag to select   ·   Space: window   ·   Enter: whole screen   ·   L: magnifier   ·   Esc: cancel"

@@ -10,6 +10,9 @@ use crate::geom::{Pt, RectF, RectI};
 use crate::icons::{draw_icon, Icon};
 use crate::image::{blit_scaled, Image};
 use crate::input::{Button, Cursor, Event, Key, Mods};
+use crate::settings::OnClose;
+use crate::textfield::{sanitize_file_name, TextField};
+use crate::theme::{ACCENT, ACCENT_HOT, BAR, BAR_EDGE, BG, DISABLED, FG, FG_DIM, HOVER};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -32,13 +35,6 @@ const ZOOMS: [f32; 22] = [
     32.0, 48.0, 64.0,
 ];
 
-const BG: Rgba = Rgba::rgb(0x17, 0x18, 0x1B);
-const BAR: Rgba = Rgba::rgb(0x25, 0x27, 0x2C);
-const BAR_EDGE: Rgba = Rgba::rgb(0x10, 0x11, 0x13);
-const HOVER: Rgba = Rgba::rgb(0x3A, 0x3D, 0x45);
-const ACCENT: Rgba = Rgba::rgb(0x2F, 0x7C, 0xF6);
-const FG: Rgba = Rgba::rgb(0xE3, 0xE5, 0xEA);
-const FG_DIM: Rgba = Rgba::rgb(0x98, 0x9D, 0xA8);
 const RULER: Rgba = Rgba::rgb(0xFF, 0x5A, 0x1F);
 
 /// Largest per-channel difference the ruler treats as "the same colour" while scanning.
@@ -146,8 +142,12 @@ impl Tool {
 pub enum Action {
     Copy(Image),
     CopyText(String),
-    Save(Image),
-    SaveAs(Image),
+    /// Write the picture into the screenshots folder(s) as `name`.png.
+    Save { img: Image, name: String },
+    /// Ask where to save; `name` is the suggested file name.
+    SaveAs { img: Image, name: String },
+    /// Recognise the text in this image and copy it to the clipboard.
+    Ocr(Image),
     /// Float this image on screen. The offset is where it sat within the original capture.
     Pin(Image, (i32, i32)),
     Close,
@@ -162,9 +162,40 @@ enum BtnId {
     Width(usize),
     Undo,
     Redo,
+    Ocr,
     Pin,
     Copy,
     Save,
+}
+
+/// Which question the name panel is asking.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PromptKind {
+    /// "Save" was clicked: pick a name, save, carry on editing.
+    SaveAs,
+    /// The editor is closing with unsaved edits.
+    CloseAsk,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PromptBtn {
+    Save,
+    Discard,
+    /// Cancel, or "Keep editing" when closing.
+    Back,
+}
+
+struct Prompt {
+    kind: PromptKind,
+    field: TextField,
+    hover: Option<PromptBtn>,
+    pressed: Option<PromptBtn>,
+}
+
+struct PromptLayout {
+    panel: RectF,
+    field: RectF,
+    buttons: Vec<(PromptBtn, RectF, &'static str)>,
 }
 
 #[derive(Clone, Copy)]
@@ -232,8 +263,17 @@ pub struct Editor {
     hover: Option<BtnId>,
     actions: Vec<Action>,
 
+    /// File name of this picture, without extension.
+    name: String,
+    /// Where a save goes, shown in the name panel (e.g. "Pictures\\Screenshots").
+    save_hint: String,
+    /// Document state at the last save; `None` if it has never been written to disk.
+    saved_state: Option<Snapshot>,
+    prompt: Option<Prompt>,
+
     pub wheel_zooms: bool,
     pub esc_copies: bool,
+    pub on_close: OnClose,
 }
 
 impl Editor {
@@ -276,8 +316,13 @@ impl Editor {
             buttons: Vec::new(),
             hover: None,
             actions: Vec::new(),
+            name: "Screenshot".to_string(),
+            save_hint: String::new(),
+            saved_state: None,
+            prompt: None,
             wheel_zooms: true,
             esc_copies: true,
+            on_close: OnClose::Ask,
         };
         e.layout();
         e
@@ -297,13 +342,63 @@ impl Editor {
         self.drag = Drag::None;
         self.ruler_axis = None;
         self.ruler = None;
+        self.saved_state = None;
+        self.prompt = None;
         self.fitted = true;
         self.fit();
     }
 
     /// Smallest client size at which the toolbar still fits.
     pub fn min_size(scale: f32) -> (i32, i32) {
-        ((700.0 * scale).round() as i32, (300.0 * scale).round() as i32)
+        ((740.0 * scale).round() as i32, (320.0 * scale).round() as i32)
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn set_name(&mut self, name: impl Into<String>) {
+        self.name = name.into();
+    }
+
+    /// Describe where saves go, for the name panel.
+    pub fn set_save_hint(&mut self, hint: impl Into<String>) {
+        self.save_hint = hint.into();
+    }
+
+    /// Record that the document as it stands now is on disk.
+    pub fn mark_saved(&mut self) {
+        self.saved_state = Some(self.snapshot());
+    }
+
+    /// A save that was assumed to succeed did not.
+    pub fn mark_unsaved(&mut self) {
+        self.saved_state = None;
+    }
+
+    /// True once the picture differs from the original capture.
+    pub fn is_edited(&self) -> bool {
+        !self.doc.items.is_empty() || self.doc.crop.is_some()
+    }
+
+    pub fn has_unsaved_changes(&self) -> bool {
+        match &self.saved_state {
+            Some(s) => s.0 != self.doc.items || s.1 != self.doc.crop,
+            None => self.is_edited(),
+        }
+    }
+
+    /// Window title: the picture's name, marked while it has unsaved edits.
+    pub fn title(&self) -> String {
+        if self.has_unsaved_changes() {
+            format!("{} •", self.name)
+        } else {
+            self.name.clone()
+        }
+    }
+
+    pub fn is_prompt_open(&self) -> bool {
+        self.prompt.is_some()
     }
 
     /// Client size that shows an image of the given size at 100% with a comfortable margin.
@@ -479,7 +574,7 @@ impl Editor {
             x += size + gap;
         }
         let mut rx = self.w as f32 - (8.0 * s).round() - size;
-        for id in [BtnId::Save, BtnId::Copy, BtnId::Pin] {
+        for id in [BtnId::Save, BtnId::Copy, BtnId::Pin, BtnId::Ocr] {
             self.buttons.push(Btn { id, r: RectF::new(rx, y, size, size) });
             rx -= size + gap;
         }
@@ -654,6 +749,145 @@ impl Editor {
         self.actions.push(Action::Copy(img));
     }
 
+    /// The whole (cropped) picture, ignoring any marquee: what a save writes.
+    fn document_image(&mut self) -> Image {
+        self.commit_text();
+        self.ensure_flat();
+        let crop = self.doc.crop_rect();
+        if crop == self.flat.rect() {
+            self.flat.clone()
+        } else {
+            self.flat.crop(crop)
+        }
+    }
+
+    /// Save under the current name without asking anything.
+    fn save_now(&mut self) {
+        let img = self.document_image();
+        self.actions.push(Action::Save { img, name: self.name.clone() });
+        self.mark_saved();
+    }
+
+    fn open_prompt(&mut self, kind: PromptKind) {
+        self.commit_text();
+        self.drag = Drag::None;
+        self.hover = None;
+        self.prompt = Some(Prompt { kind, field: TextField::new(&self.name), hover: None, pressed: None });
+    }
+
+    /// Close the editor, first dealing with unsaved edits the way the user has chosen.
+    /// Called for Esc, Ctrl+W and the window's close button.
+    pub fn request_close(&mut self) {
+        if let Some(p) = &self.prompt {
+            // Asked to close a second time while being asked about saving: take that as "no".
+            if p.kind == PromptKind::CloseAsk {
+                self.prompt = None;
+                self.actions.push(Action::Close);
+                return;
+            }
+            self.prompt = None;
+        }
+        self.commit_text();
+        if self.has_unsaved_changes() {
+            match self.on_close {
+                OnClose::Ask => {
+                    self.open_prompt(PromptKind::CloseAsk);
+                    return;
+                }
+                OnClose::Save => self.save_now(),
+                OnClose::Discard => {}
+            }
+        }
+        self.actions.push(Action::Close);
+    }
+
+    fn prompt_choose(&mut self, choice: PromptBtn) {
+        let Some(p) = self.prompt.take() else { return };
+        match choice {
+            PromptBtn::Back => {}
+            PromptBtn::Discard => self.actions.push(Action::Close),
+            PromptBtn::Save => {
+                let typed = sanitize_file_name(p.field.text());
+                if !typed.is_empty() {
+                    self.name = typed;
+                }
+                self.save_now();
+                if p.kind == PromptKind::CloseAsk {
+                    self.actions.push(Action::Close);
+                }
+            }
+        }
+    }
+
+    fn prompt_layout(&self) -> Option<PromptLayout> {
+        let p = self.prompt.as_ref()?;
+        let s = self.scale;
+        let area = self.canvas_rect().to_f();
+        let w = (440.0 * s).min(area.w - 24.0 * s).max(200.0 * s);
+        let h = 164.0 * s;
+        let panel = RectF::new((area.x + (area.w - w) * 0.5).round(), (area.y + (area.h - h) * 0.4).max(area.y + 4.0).round(), w, h);
+        let pad = 18.0 * s;
+        let ext_w = self.fonts.measure(".png", 13.0 * s, false) + 8.0 * s;
+        let field = RectF::new(panel.x + pad, panel.y + 46.0 * s, w - pad * 2.0 - ext_w, 34.0 * s);
+        let labels: &[(PromptBtn, &'static str)] = match p.kind {
+            PromptKind::CloseAsk => &[(PromptBtn::Save, "Save"), (PromptBtn::Discard, "Don't save"), (PromptBtn::Back, "Keep editing")],
+            PromptKind::SaveAs => &[(PromptBtn::Save, "Save"), (PromptBtn::Back, "Cancel")],
+        };
+        // Laid out right to left so the primary button sits in the corner.
+        let bh = 30.0 * s;
+        let by = panel.bottom() - 14.0 * s - bh;
+        let mut right = panel.right() - pad;
+        let mut buttons = Vec::new();
+        for (id, label) in labels {
+            let bw = (self.fonts.measure(label, 13.0 * s, false) + 28.0 * s).round();
+            buttons.push((*id, RectF::new(right - bw, by, bw, bh), *label));
+            right -= bw + 8.0 * s;
+        }
+        Some(PromptLayout { panel, field, buttons })
+    }
+
+    fn prompt_event(&mut self, ev: Event, mods: Mods) {
+        let Some(layout) = self.prompt_layout() else { return };
+        let at = |m: Pt| layout.buttons.iter().find(|(_, r, _)| r.contains(m)).map(|(id, _, _)| *id);
+        let Some(p) = self.prompt.as_mut() else { return };
+        match ev {
+            Event::Text(c) => p.field.insert(c),
+            Event::KeyDown(Key::Enter) => self.prompt_choose(PromptBtn::Save),
+            Event::KeyDown(Key::Escape) => {
+                // Esc keeps its meaning of "get me out of here": leave without saving again.
+                let choice = if p.kind == PromptKind::CloseAsk { PromptBtn::Discard } else { PromptBtn::Back };
+                self.prompt_choose(choice);
+            }
+            Event::KeyDown(k) if !mods.ctrl => {
+                p.field.key(k);
+            }
+            Event::MouseMove { x, y } => {
+                self.mouse = Pt::new(x, y);
+                p.hover = at(self.mouse);
+            }
+            Event::MouseDown { button: Button::Left, x, y } => {
+                let m = Pt::new(x, y);
+                self.mouse = m;
+                p.pressed = at(m);
+                if p.pressed.is_none() {
+                    if layout.field.contains(m) {
+                        p.field.key(Key::End);
+                    } else if !layout.panel.contains(m) {
+                        self.prompt_choose(PromptBtn::Back);
+                    }
+                }
+            }
+            Event::MouseUp { button: Button::Left, x, y } => {
+                let hit = at(Pt::new(x, y));
+                let pressed = p.pressed.take();
+                if hit.is_some() && hit == pressed {
+                    self.prompt_choose(hit.unwrap());
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn crop_to_marquee(&mut self) {
         let Some(m) = self.marquee else { return };
         let r = m.round().intersect(&self.doc.crop_rect());
@@ -688,9 +922,10 @@ impl Editor {
             BtnId::Undo => self.undo(),
             BtnId::Redo => self.redo(),
             BtnId::Copy => self.copy(),
-            BtnId::Save => {
+            BtnId::Save => self.open_prompt(PromptKind::SaveAs),
+            BtnId::Ocr => {
                 let img = self.output_image();
-                self.actions.push(Action::Save(img));
+                self.actions.push(Action::Ocr(img));
             }
             BtnId::Pin => {
                 let img = self.output_image();
@@ -782,6 +1017,11 @@ impl Editor {
     // ---- input ----------------------------------------------------------------------------
 
     pub fn handle(&mut self, ev: Event, mods: Mods) {
+        if self.prompt.is_some() {
+            // The name panel is modal: nothing behind it reacts until it is answered.
+            self.prompt_event(ev, mods);
+            return;
+        }
         match ev {
             Event::MouseMove { x, y } => self.on_move(Pt::new(x, y), mods),
             Event::MouseDown { button, x, y } => self.on_down(button, Pt::new(x, y), mods),
@@ -1102,12 +1342,14 @@ impl Editor {
                 Key::Char('Z') => self.undo(),
                 Key::Char('Y') => self.redo(),
                 Key::Char('C') => self.copy(),
-                Key::Char('S') => {
-                    let img = self.output_image();
-                    self.actions.push(if mods.shift { Action::SaveAs(img) } else { Action::Save(img) });
+                Key::Char('S') if mods.shift => {
+                    let img = self.document_image();
+                    self.actions.push(Action::SaveAs { img, name: self.name.clone() });
                 }
+                Key::Char('S') => self.save_now(),
                 Key::Char('P') => self.activate(BtnId::Pin),
-                Key::Char('W') => self.actions.push(Action::Close),
+                Key::Char('T') => self.activate(BtnId::Ocr),
+                Key::Char('W') => self.request_close(),
                 Key::Char('0') => self.zoom_at(center, 1.0),
                 Key::Char('1') => {
                     self.fitted = true;
@@ -1189,12 +1431,21 @@ impl Editor {
             if self.esc_copies {
                 self.copy();
             }
-            self.actions.push(Action::Close);
+            self.request_close();
         }
     }
 
     pub fn cursor(&self) -> Cursor {
         let m = self.mouse;
+        if let Some(layout) = self.prompt_layout() {
+            return if layout.buttons.iter().any(|(_, r, _)| r.contains(m)) {
+                Cursor::Hand
+            } else if layout.field.contains(m) {
+                Cursor::Text
+            } else {
+                Cursor::Arrow
+            };
+        }
         match &self.drag {
             Drag::Pan { .. } => return Cursor::Move,
             Drag::Move { .. } => return Cursor::Move,
@@ -1248,6 +1499,50 @@ impl Editor {
         let mut cv = Canvas::new(buf, self.w, self.h);
         self.paint_canvas(&mut cv);
         self.paint_chrome(&mut cv);
+        self.paint_prompt(&mut cv);
+    }
+
+    fn paint_prompt(&self, cv: &mut Canvas) {
+        let (Some(p), Some(layout)) = (self.prompt.as_ref(), self.prompt_layout()) else { return };
+        let s = self.scale;
+        let fonts = &*self.fonts;
+        cv.dim(self.canvas_rect());
+        let panel = layout.panel;
+        cv.rounded_rect(panel.inflate(1.0), 11.0 * s, Rgba::rgb(0x4A, 0x4E, 0x58));
+        cv.rounded_rect(panel, 10.0 * s, Rgba::rgb(0x2A, 0x2C, 0x32));
+
+        let pad = 18.0 * s;
+        let title = match p.kind {
+            PromptKind::CloseAsk => "Save the edited picture?",
+            PromptKind::SaveAs => "Save picture as",
+        };
+        cv.text(fonts, panel.x + pad, panel.y + 30.0 * s, title, 14.0 * s, true, FG);
+
+        p.field.draw(cv, fonts, layout.field, 13.0 * s, s, FG, Rgba::rgb(0x17, 0x18, 0x1B), ACCENT);
+        let lm = fonts.line_metrics(13.0 * s, false);
+        let base = layout.field.y + (layout.field.h - (lm.ascent + lm.descent)) * 0.5 + lm.ascent;
+        cv.text(fonts, layout.field.right() + 8.0 * s, base, ".png", 13.0 * s, false, FG_DIM);
+
+        if !self.save_hint.is_empty() {
+            let hint = format!("Saves to {}", self.save_hint);
+            let clip = RectF::new(panel.x + pad, layout.field.bottom(), panel.w - pad * 2.0, 26.0 * s).to_i();
+            cv.text_clipped(fonts, clip, panel.x + pad, layout.field.bottom() + 19.0 * s, &hint, 11.5 * s, false, FG_DIM);
+        }
+
+        for (id, r, label) in &layout.buttons {
+            let primary = *id == PromptBtn::Save;
+            let hot = p.hover == Some(*id);
+            let bg = match (primary, hot) {
+                (true, false) => ACCENT,
+                (true, true) => ACCENT_HOT,
+                (false, false) => HOVER,
+                (false, true) => Rgba::rgb(0x4A, 0x4E, 0x58),
+            };
+            cv.rounded_rect(*r, 7.0 * s, bg);
+            let tw = fonts.measure(label, 13.0 * s, false);
+            let base = r.y + (r.h - (lm.ascent + lm.descent)) * 0.5 + lm.ascent;
+            cv.text(fonts, r.x + (r.w - tw) * 0.5, base, label, 13.0 * s, primary, if primary { Rgba::WHITE } else { FG });
+        }
     }
 
     fn paint_canvas(&self, cv: &mut Canvas) {
@@ -1390,7 +1685,7 @@ impl Editor {
                     }
                     draw_icon(cv, t.icon(), b.r.inflate(-7.0 * s), if active { Rgba::WHITE } else { FG });
                 }
-                BtnId::Undo | BtnId::Redo | BtnId::Pin | BtnId::Copy | BtnId::Save => {
+                BtnId::Undo | BtnId::Redo | BtnId::Ocr | BtnId::Pin | BtnId::Copy | BtnId::Save => {
                     let enabled = match b.id {
                         BtnId::Undo => !self.undo.is_empty(),
                         BtnId::Redo => !self.redo.is_empty(),
@@ -1402,11 +1697,12 @@ impl Editor {
                     let icon = match b.id {
                         BtnId::Undo => Icon::Undo,
                         BtnId::Redo => Icon::Redo,
+                        BtnId::Ocr => Icon::Ocr,
                         BtnId::Pin => Icon::Pin,
                         BtnId::Copy => Icon::Copy,
                         _ => Icon::Save,
                     };
-                    draw_icon(cv, icon, b.r.inflate(-7.0 * s), if enabled { FG } else { Rgba::rgb(0x5A, 0x5E, 0x68) });
+                    draw_icon(cv, icon, b.r.inflate(-7.0 * s), if enabled { FG } else { DISABLED });
                 }
                 BtnId::Color(i) => {
                     let c = b.r.center();
@@ -1419,7 +1715,7 @@ impl Editor {
                     cv.circle(c, rad - 1.0 * s, PALETTE[i]);
                     // Dark swatches vanish into the bar without a rim.
                     if PALETTE[i].luminance() < 0.05 {
-                        cv.circle_stroke(c, rad - 1.0 * s, 1.0 * s, Rgba::rgb(0x5A, 0x5E, 0x68));
+                        cv.circle_stroke(c, rad - 1.0 * s, 1.0 * s, DISABLED);
                     }
                 }
                 BtnId::Width(i) => {
@@ -1440,7 +1736,7 @@ impl Editor {
                 cv.fill(RectI::new(x, b.r.y as i32 + (6.0 * s) as i32, 1, (b.r.h - 12.0 * s) as i32), HOVER);
             }
         };
-        sep(cv, BtnId::Pin, 6.0);
+        sep(cv, BtnId::Ocr, 6.0);
         sep(cv, BtnId::Width(0), 9.0);
 
         self.paint_status(cv);
@@ -1450,9 +1746,10 @@ impl Editor {
                 BtnId::Tool(t) => Some(format!("{}   {}", t.label(), t.key())),
                 BtnId::Undo => Some("Undo   Ctrl+Z".to_string()),
                 BtnId::Redo => Some("Redo   Ctrl+Y".to_string()),
+                BtnId::Ocr => Some("Copy text (OCR)   Ctrl+T".to_string()),
                 BtnId::Pin => Some("Pin to screen   Ctrl+P".to_string()),
                 BtnId::Copy => Some("Copy   Ctrl+C".to_string()),
-                BtnId::Save => Some("Save   Ctrl+S".to_string()),
+                BtnId::Save => Some("Save with a name…   Ctrl+S saves now".to_string()),
                 BtnId::Width(i) => Some(format!("Thickness   {}", i + 1)),
                 BtnId::Color(_) => None,
             };

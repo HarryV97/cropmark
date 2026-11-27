@@ -3,32 +3,31 @@
 A fast, lightweight screenshot and annotation tool for Windows, written in Rust.
 
 Glint lives in the system tray. A hotkey freezes the screen, you drag out a region, and it opens
-in an editor where you can annotate, measure and inspect pixels. `Esc` copies the result and gets
-out of the way.
+in an editor where you can annotate, measure and inspect pixels. Every capture is saved
+automatically, and `Esc` copies the result and gets out of the way.
 
-- One native executable, about 1.2 MB, no installer and no runtime to install.
-- No GPU, no web view: everything is drawn in software into a plain Win32 window.
+- One native executable of about 1.5 MB, no installer and no runtime to install.
+- No GPU, no web view: everything is drawn in software into plain Win32 windows.
 - Per-monitor DPI aware.
 
 "Glint" is a working name. It is set in `Cargo.toml`, `src/win/mod.rs` (`APP_NAME`) and `assets/`.
 
 ## Download
 
-The newest build is on the repository's **Releases** page, under *Latest build*: one file,
-`glint.exe`. It is rebuilt automatically from every push to `main`.
+The newest build is on the repository's **Releases** page: one file, `glint.exe`. It is rebuilt
+automatically from every push to `main`.
 
 The executable is not code-signed, so the first time you run it Windows shows "Windows protected
 your PC". Choose *More info*, then *Run anyway*.
 
 ## Status
 
-Version 0.1. The capture → annotate → copy/save loop works end to end.
+Version 0.2. Capture, annotate, save, copy, text recognition and settings all work.
 
-How it has been verified so far: the unit and behaviour tests pass on Linux and on a Windows
-runner, and the Windows executable has been driven with real mouse and keyboard input under Wine
-(hotkeys, area capture, editing, save, clipboard, pin, tray menu). **The interface has not yet
-been used on a real Windows desktop**, so anything Wine cannot reproduce is unverified: capture speed, mixed-DPI multi-monitor setups, HDR
-displays, and how the hotkeys coexist with other software.
+How it has been verified: the unit and behaviour tests pass on Linux and on a Windows runner
+(including text recognition against the real Windows recogniser), and the Windows executable has
+been driven with real mouse and keyboard input under Wine. It has had only brief hands-on use on
+a real Windows desktop, so mixed-DPI multi-monitor setups and HDR displays are unverified.
 
 ## Using it
 
@@ -36,28 +35,29 @@ Run `glint.exe`. An icon appears in the tray; click it for the menu.
 
 ### Global shortcuts
 
-| Shortcut       | Action                                   |
-| -------------- | ---------------------------------------- |
-| `Ctrl+Shift+1` | Capture the screen under the cursor      |
-| `Ctrl+Shift+2` | Capture an area                          |
-| `Ctrl+Shift+3` | Capture the active window                |
-| `Ctrl+Shift+4` | Repeat the last area                     |
-| `Ctrl+Shift+5` | Capture the screen after a 3 s delay     |
+| Shortcut       | Action                                       |
+| -------------- | -------------------------------------------- |
+| `Ctrl+Shift+1` | Capture the screen under the cursor          |
+| `Ctrl+Shift+2` | Capture an area                              |
+| `Ctrl+Shift+3` | Capture the active window                    |
+| `Ctrl+Shift+4` | Repeat the last area                         |
+| `Ctrl+Shift+5` | Capture the screen after a delay             |
+| `Ctrl+Shift+6` | Copy text from the screen (OCR)              |
 
-All of them can be changed (see Settings).
+All of them can be changed in Settings → Shortcuts.
 
 ### While selecting an area
 
-| Input            | Action                                             |
-| ---------------- | -------------------------------------------------- |
-| Drag             | Select a rectangle                                 |
-| `Shift` + drag   | Constrain to a square                              |
-| `Space` + drag   | Move the rectangle instead of resizing it          |
-| `Space`          | Switch to picking a window (and back)              |
-| `Enter`          | Capture the whole monitor                          |
-| Arrow keys       | Nudge the cursor 1 px (`Shift`: 10 px)             |
-| `L`              | Toggle the magnifier                               |
-| `Esc`, right-click | Cancel                                           |
+| Input              | Action                                             |
+| ------------------ | -------------------------------------------------- |
+| Drag               | Select a rectangle                                 |
+| `Shift` + drag     | Constrain to a square                              |
+| `Space` + drag     | Move the rectangle instead of resizing it          |
+| `Space`            | Switch to picking a window (and back)              |
+| `Enter`            | Capture the whole monitor                          |
+| Arrow keys         | Nudge the cursor 1 px (`Shift`: 10 px)             |
+| `L`                | Toggle the magnifier                               |
+| `Esc`, right-click | Cancel                                             |
 
 ### In the editor
 
@@ -75,7 +75,10 @@ All of them can be changed (see Settings).
 | ----------------------------- | ------------------------------------------------------------ |
 | `Esc`                         | Deselect; with nothing selected, copy and close              |
 | `Ctrl+C`                      | Copy (only the selected region if there is one)              |
-| `Ctrl+S` / `Ctrl+Shift+S`     | Save to the screenshots folder / save as                     |
+| `Ctrl+S`                      | Save now, under the picture's current name                   |
+| Save button                   | Save under a name you type                                   |
+| `Ctrl+Shift+S`                | Save anywhere, through the Windows save dialog               |
+| `Ctrl+T`                      | Copy the text in the picture (or in the selected region)     |
 | `Ctrl+P`                      | Pin to the screen as a floating window                       |
 | `Ctrl+Z` / `Ctrl+Y`           | Undo / redo                                                  |
 | Drag with `V`, then `Enter`   | Crop to the selection                                        |
@@ -95,37 +98,64 @@ non-destructive: they can be moved, resized, deleted or undone until the image i
 Pinned images: drag to move, scroll to resize, right-click for a menu, double-click or `Esc` to
 dismiss.
 
+### Saving
+
+Every capture is written to the screenshot folder the moment it is taken, named by date and time
+(`Glint 2026-11-27 14.03.22.png`). The default folder is `Pictures\Screenshots`. In Settings →
+Saving you can replace it with one or more folders of your own; a saved picture is written to
+every folder in the list.
+
+When you close the editor after changing a picture, Glint asks whether to save the edited version
+and lets you type a name for it:
+
+- Keep the suggested name and the edited picture replaces the automatically saved original.
+- Type a new name and it is saved alongside the original.
+- `Esc` again leaves without saving. The edit is still on the clipboard.
+
+Settings → General can change this to always save or never ask. A picture only ever overwrites
+files it wrote itself; a name that is already taken by something else gets a number appended.
+
+### Text recognition
+
+`Ctrl+Shift+6`, then drag over any text on screen: the text is copied to the clipboard. In the
+editor, `Ctrl+T` or the toolbar button does the same for the picture or the selected region.
+
+Recognition uses the engine built into Windows 10 and 11, with the languages installed on the
+machine. Nothing is bundled and nothing leaves the computer. If Windows reports that no
+recognition language is installed, add one under Settings → Time & language → Language & region.
+
 ### Settings
 
-Stored in `%APPDATA%\Glint\settings.json`. Tray menu → *Edit settings…*, then *Reload settings*.
+Tray menu → *Settings…*. Changes apply immediately.
 
-```json
-{
-  "hotkeys": {
-    "area": "Ctrl+Shift+2",
-    "fullscreen": "Ctrl+Shift+1",
-    "window": "Ctrl+Shift+3",
-    "repeat_area": "Ctrl+Shift+4",
-    "delayed_fullscreen": "Ctrl+Shift+5"
-  },
-  "after_capture": { "open_editor": true, "copy_to_clipboard": false, "save_to_folder": false },
-  "save_folder": "",
-  "esc_copies": true,
-  "area_lens": true,
-  "wheel_zooms": true,
-  "delay_seconds": 3
-}
-```
+- **General**: what happens after a capture (open the editor, copy, save automatically), what
+  `Esc` and closing do, start with Windows.
+- **Saving**: the screenshot folders.
+- **Shortcuts**: click a shortcut and press the new keys. A combination that another program
+  already holds is flagged.
+- **Capture & editor**: magnifier, delay length, mouse-wheel behaviour, line breaks in recognised
+  text.
+- **About**: version and update check.
 
-Hotkeys accept `Ctrl`, `Shift`, `Alt`, `Win` plus a letter, digit, `F1`–`F24` or a named key such
-as `PrintScreen`. An empty string disables one. `save_folder` empty means `Pictures\Screenshots`.
+Settings are stored in `%APPDATA%\Glint\settings.json`.
+
+### Updates
+
+Glint looks for a newer build shortly after it starts and once a day after that. When there is
+one it shows a notification and adds a *Download update* item to the tray menu, which opens the
+download page. It never downloads or installs anything by itself. Settings → About has the switch
+and a *Check now* button.
+
+The check downloads a small `version.json` published with each release. By default that is this
+repository's latest release, which only works while the repository's releases are publicly
+readable. `update_url` in `settings.json` can point the check at a copy hosted elsewhere.
 
 ### Command line
 
 A second launch forwards its arguments to the running instance:
 
 ```
-glint area | screen | window | active-window | repeat | delay | open <file.png> | quit
+glint area | screen | window | active-window | repeat | delay | ocr | settings | open <file.png> | quit
 ```
 
 ## Building
@@ -150,13 +180,15 @@ and 11.
 
 The code is split so that nearly everything can be tested without Windows.
 
-- `src/lib.rs` and its modules are platform-independent. The editor (`editor.rs`) and the capture
-  overlay (`overlay.rs`) are plain state machines: input events in, pixels out.
-- `src/win/` is the Windows shell: tray, hotkeys, screen capture, clipboard, and three thin
-  windows that forward input to the core and blit its buffer.
+- `src/lib.rs` and its modules are platform-independent. The editor (`editor.rs`), the capture
+  overlay (`overlay.rs`) and the settings window (`settings_ui.rs`) are plain state machines:
+  input events in, pixels out, plus a list of actions for the shell to carry out.
+- `src/win/` is the Windows shell: tray, hotkeys, screen capture, clipboard, background saving,
+  the update check, and thin windows that forward input to the core and blit its buffer.
+- `src/ocr.rs` is the one Windows-only module in the library, so that it can be tested on CI.
 
 ```
-cargo test                        # unit tests and editor behaviour tests
+cargo test                        # unit and behaviour tests
 cargo run --example frames        # render scripted UI frames to out/*.png (optional arg: scale)
 cargo run --example make_icon     # regenerate assets/glint.ico
 ```
@@ -177,14 +209,16 @@ tools/wine-shim/build.sh
 wine explorer /desktop=glint,1600x900 target/x86_64-pc-windows-gnu/debug/glint.exe
 ```
 
+Wine has no text recogniser, so OCR can only be exercised on Windows.
+
 ## Not built yet
 
 Roughly in the order they are planned:
 
 1. Scrolling capture.
-2. Text recognition (OCR) and QR codes, using the recogniser built into Windows.
-3. A settings window, so hotkeys and options do not require editing JSON.
-4. Opening JPEG and other formats, opening from the clipboard, saving JPEG.
+2. QR codes.
+3. Opening JPEG and other formats, opening from the clipboard, saving JPEG.
+4. A file-name template, and installing an update from inside the app.
 5. Backdrop (padding, gradient, rounded corners, shadow) and image overlay.
 6. More annotation styles: filled shapes, curved arrows, text backgrounds, custom colours,
    text-only blur.

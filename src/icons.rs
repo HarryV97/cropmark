@@ -26,6 +26,7 @@ pub enum Icon {
     Pin,
     Copy,
     Save,
+    Ocr,
 }
 
 /// Draw `icon` centred in `r`.
@@ -165,6 +166,18 @@ pub fn draw_icon(cv: &mut Canvas, icon: Icon, r: RectF, color: Rgba) {
             stroked.cubic_to(4.0, 4.6, 4.6, 4.0, 5.5, 4.0);
             stroked.line_to(13.5, 4.0);
             stroked.cubic_to(14.4, 4.0, 15.0, 4.6, 15.0, 5.5);
+        }
+        Icon::Ocr => {
+            // Scan-frame corners around three lines of text.
+            for (cx, cy, dx, dy) in [(4.0, 4.5, 1.0, 1.0), (20.0, 4.5, -1.0, 1.0), (4.0, 19.5, 1.0, -1.0), (20.0, 19.5, -1.0, -1.0)] {
+                stroked.move_to(cx + dx * 4.0, cy);
+                stroked.line_to(cx, cy);
+                stroked.line_to(cx, cy + dy * 4.0);
+            }
+            for (y, x1) in [(9.0, 16.0), (12.0, 14.0), (15.0, 16.0)] {
+                stroked.move_to(8.0, y);
+                stroked.line_to(x1, y);
+            }
         }
         Icon::Save => {
             stroked.move_to(12.0, 4.0);

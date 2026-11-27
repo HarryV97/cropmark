@@ -219,6 +219,42 @@ pub fn darken_rect(img: &mut Image, r: RectI, keep: u32) {
     }
 }
 
+/// Smoothly enlarge an image by `factor` (bilinear). Text recognition is far more accurate on
+/// text that is a few dozen pixels tall than on the 11 to 14 pixel text of a typical screen.
+pub fn upscale_bilinear(src: &Image, factor: f32) -> Image {
+    let w = ((src.w as f32 * factor).round() as u32).max(1);
+    let h = ((src.h as f32 * factor).round() as u32).max(1);
+    let mut out = Image::new(w, h);
+    if src.w == 0 || src.h == 0 {
+        return out;
+    }
+    let (sw, sh) = (src.w as usize, src.h as usize);
+    // Fixed-point (8 fractional bits) sample positions for each output column.
+    let xs: Vec<(usize, usize, u32)> = (0..w)
+        .map(|x| {
+            let fx = ((x as f32 + 0.5) / factor - 0.5).clamp(0.0, (sw - 1) as f32);
+            let x0 = fx.floor() as usize;
+            (x0, (x0 + 1).min(sw - 1), ((fx - x0 as f32) * 256.0) as u32)
+        })
+        .collect();
+    for y in 0..h as usize {
+        let fy = ((y as f32 + 0.5) / factor - 0.5).clamp(0.0, (sh - 1) as f32);
+        let y0 = fy.floor() as usize;
+        let y1 = (y0 + 1).min(sh - 1);
+        let wy = ((fy - y0 as f32) * 256.0) as u32;
+        let (r0, r1) = (&src.data[y0 * sw * 4..(y0 + 1) * sw * 4], &src.data[y1 * sw * 4..(y1 + 1) * sw * 4]);
+        let row = &mut out.data[y * w as usize * 4..(y + 1) * w as usize * 4];
+        for (o, &(x0, x1, wx)) in row.chunks_exact_mut(4).zip(xs.iter()) {
+            for c in 0..4 {
+                let top = r0[x0 * 4 + c] as u32 * (256 - wx) + r0[x1 * 4 + c] as u32 * wx;
+                let bottom = r1[x0 * 4 + c] as u32 * (256 - wx) + r1[x1 * 4 + c] as u32 * wx;
+                o[c] = ((top * (256 - wy) + bottom * wy + 32768) >> 16) as u8;
+            }
+        }
+    }
+    out
+}
+
 /// Draw `src` into a BGRA destination buffer so that image pixel (0, 0) would land at
 /// (`ox`, `oy`) and each image pixel covers `zoom` destination pixels.
 ///
@@ -386,6 +422,21 @@ mod tests {
         assert_eq!(img.pixel(0, 0), img.pixel(3, 3));
         let p = img.pixel(1, 1).unwrap();
         assert!((p.r as i32 - 128).abs() <= 1);
+    }
+
+    #[test]
+    fn upscale_doubles_size_and_blends_between_pixels() {
+        let mut img = Image::filled(2, 1, Rgba::BLACK);
+        img.data[4..8].copy_from_slice(&[255, 255, 255, 255]);
+        let big = upscale_bilinear(&img, 2.0);
+        assert_eq!((big.w, big.h), (4, 2));
+        assert_eq!(big.pixel(0, 0), Some(Rgba::BLACK));
+        assert_eq!(big.pixel(3, 1), Some(Rgba::WHITE));
+        let mid = big.pixel(1, 0).unwrap().r;
+        assert!(mid > 30 && mid < 120, "expected a blend, got {mid}");
+        // A flat colour must stay exactly that colour.
+        let flat = upscale_bilinear(&Image::filled(3, 3, Rgba::rgb(40, 80, 120)), 2.5);
+        assert!(flat.data.chunks_exact(4).all(|p| p == [120, 80, 40, 255]));
     }
 
     #[test]

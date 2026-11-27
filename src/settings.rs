@@ -2,6 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Bumped when a default changes in a way that existing files should pick up.
+pub const SETTINGS_VERSION: u32 = 2;
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Hotkeys {
@@ -10,6 +13,7 @@ pub struct Hotkeys {
     pub window: String,
     pub repeat_area: String,
     pub delayed_fullscreen: String,
+    pub ocr: String,
 }
 
 impl Default for Hotkeys {
@@ -20,7 +24,59 @@ impl Default for Hotkeys {
             window: "Ctrl+Shift+3".into(),
             repeat_area: "Ctrl+Shift+4".into(),
             delayed_fullscreen: "Ctrl+Shift+5".into(),
+            ocr: "Ctrl+Shift+6".into(),
         }
+    }
+}
+
+/// One entry per global shortcut, in the order the settings window lists them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum HotkeyId {
+    Area,
+    Fullscreen,
+    Window,
+    Repeat,
+    Delayed,
+    Ocr,
+}
+
+impl HotkeyId {
+    pub const ALL: [HotkeyId; 6] =
+        [HotkeyId::Area, HotkeyId::Fullscreen, HotkeyId::Window, HotkeyId::Repeat, HotkeyId::Delayed, HotkeyId::Ocr];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            HotkeyId::Area => "Capture area",
+            HotkeyId::Fullscreen => "Capture screen",
+            HotkeyId::Window => "Capture active window",
+            HotkeyId::Repeat => "Repeat last area",
+            HotkeyId::Delayed => "Capture screen after a delay",
+            HotkeyId::Ocr => "Copy text from screen (OCR)",
+        }
+    }
+}
+
+impl Hotkeys {
+    pub fn get(&self, id: HotkeyId) -> &String {
+        match id {
+            HotkeyId::Area => &self.area,
+            HotkeyId::Fullscreen => &self.fullscreen,
+            HotkeyId::Window => &self.window,
+            HotkeyId::Repeat => &self.repeat_area,
+            HotkeyId::Delayed => &self.delayed_fullscreen,
+            HotkeyId::Ocr => &self.ocr,
+        }
+    }
+
+    pub fn set(&mut self, id: HotkeyId, value: String) {
+        *match id {
+            HotkeyId::Area => &mut self.area,
+            HotkeyId::Fullscreen => &mut self.fullscreen,
+            HotkeyId::Window => &mut self.window,
+            HotkeyId::Repeat => &mut self.repeat_area,
+            HotkeyId::Delayed => &mut self.delayed_fullscreen,
+            HotkeyId::Ocr => &mut self.ocr,
+        } = value;
     }
 }
 
@@ -34,17 +90,35 @@ pub struct AfterCapture {
 
 impl Default for AfterCapture {
     fn default() -> Self {
-        Self { open_editor: true, copy_to_clipboard: false, save_to_folder: false }
+        Self { open_editor: true, copy_to_clipboard: false, save_to_folder: true }
     }
+}
+
+/// What to do when the editor is closed with edits that have not been saved.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum OnClose {
+    /// Offer to save the edited picture under a name.
+    #[default]
+    Ask,
+    /// Save over the automatically saved file without asking.
+    Save,
+    /// Close; the edits survive only on the clipboard.
+    Discard,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Settings {
+    pub version: u32,
     pub hotkeys: Hotkeys,
     pub after_capture: AfterCapture,
-    /// Folder for quick-save. Empty means the user's `Pictures\Screenshots`.
-    pub save_folder: String,
+    /// Folders every saved screenshot is written to. Empty means `Pictures\Screenshots`.
+    pub save_folders: Vec<String>,
+    /// Pre-version-2 single folder; read for migration, never written.
+    #[serde(skip_serializing)]
+    save_folder: String,
+    pub on_close_edited: OnClose,
     /// Esc in the editor copies the image before closing, so a capture is never lost by accident.
     pub esc_copies: bool,
     /// Show the magnifier while selecting an area.
@@ -53,25 +127,59 @@ pub struct Settings {
     pub wheel_zooms: bool,
     /// Seconds to wait for a delayed capture.
     pub delay_seconds: u32,
+    /// Keep the line breaks of recognised text. When off, lines are joined with spaces.
+    pub ocr_keep_line_breaks: bool,
+    /// Look for a newer build at startup and once a day.
+    pub check_updates: bool,
+    /// Where to look for `version.json`. Empty means the project's own release page.
+    pub update_url: String,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            version: SETTINGS_VERSION,
             hotkeys: Hotkeys::default(),
             after_capture: AfterCapture::default(),
+            save_folders: Vec::new(),
             save_folder: String::new(),
+            on_close_edited: OnClose::default(),
             esc_copies: true,
             area_lens: true,
             wheel_zooms: true,
             delay_seconds: 3,
+            ocr_keep_line_breaks: true,
+            check_updates: true,
+            update_url: String::new(),
         }
     }
 }
 
 impl Settings {
+    /// Parse a settings file. The flag is true when the file came from an older version and was
+    /// upgraded, in which case the caller should write it back.
+    pub fn load(s: &str) -> (Settings, bool) {
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(s) else { return (Settings::default(), false) };
+        let file_version = value.get("version").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+        let mut settings: Settings = serde_json::from_value(value).unwrap_or_default();
+        let upgraded = file_version < SETTINGS_VERSION;
+        if file_version < 2 {
+            // Version 1 wrote its defaults to disk on first run, which froze "save automatically"
+            // at off. Version 2 turns it on by default, so carry that default over.
+            settings.after_capture.save_to_folder = true;
+            if !settings.save_folder.trim().is_empty() && settings.save_folders.is_empty() {
+                settings.save_folders.push(settings.save_folder.trim().to_string());
+            }
+        }
+        settings.save_folder.clear();
+        settings.save_folders.retain(|f| !f.trim().is_empty());
+        settings.delay_seconds = settings.delay_seconds.clamp(1, 60);
+        settings.version = SETTINGS_VERSION;
+        (settings, upgraded)
+    }
+
     pub fn from_json(s: &str) -> Settings {
-        serde_json::from_str(s).unwrap_or_default()
+        Self::load(s).0
     }
 
     pub fn to_json(&self) -> String {
@@ -83,6 +191,36 @@ pub const MOD_ALT: u32 = 1;
 pub const MOD_CTRL: u32 = 2;
 pub const MOD_SHIFT: u32 = 4;
 pub const MOD_WIN: u32 = 8;
+
+/// Virtual-key codes and the names used for them in the settings file.
+const NAMED_KEYS: [(u32, &str); 26] = [
+    (0x2C, "PrintScreen"),
+    (0x20, "Space"),
+    (0x09, "Tab"),
+    (0x0D, "Enter"),
+    (0x2D, "Insert"),
+    (0x2E, "Delete"),
+    (0x24, "Home"),
+    (0x23, "End"),
+    (0x21, "PageUp"),
+    (0x22, "PageDown"),
+    (0x25, "Left"),
+    (0x26, "Up"),
+    (0x27, "Right"),
+    (0x28, "Down"),
+    (0x13, "Pause"),
+    (0x91, "ScrollLock"),
+    (0xC0, "`"),
+    (0xBD, "-"),
+    (0xBB, "="),
+    (0xDB, "["),
+    (0xDD, "]"),
+    (0xBA, ";"),
+    (0xDE, "'"),
+    (0xBC, ","),
+    (0xBE, "."),
+    (0xBF, "/"),
+];
 
 /// Parse a shortcut such as `Ctrl+Shift+2` or `Alt+PrintScreen` into a modifier mask (the
 /// `MOD_*` constants, which match Win32) and a virtual-key code. Returns `None` for an empty
@@ -118,37 +256,52 @@ fn key_code(name: &str) -> Option<u32> {
             return Some(0x70 + n - 1);
         }
     }
+    if let Some((vk, _)) = NAMED_KEYS.iter().find(|(_, n)| n.eq_ignore_ascii_case(name)) {
+        return Some(*vk);
+    }
     Some(match name {
-        "PRINTSCREEN" | "PRTSC" | "PRTSCN" | "SNAPSHOT" => 0x2C,
-        "SPACE" => 0x20,
-        "TAB" => 0x09,
-        "ENTER" | "RETURN" => 0x0D,
+        "PRTSC" | "PRTSCN" | "SNAPSHOT" => 0x2C,
+        "RETURN" => 0x0D,
         "ESC" | "ESCAPE" => 0x1B,
-        "INSERT" | "INS" => 0x2D,
-        "DELETE" | "DEL" => 0x2E,
-        "HOME" => 0x24,
-        "END" => 0x23,
-        "PAGEUP" | "PGUP" => 0x21,
-        "PAGEDOWN" | "PGDN" => 0x22,
-        "LEFT" => 0x25,
-        "UP" => 0x26,
-        "RIGHT" => 0x27,
-        "DOWN" => 0x28,
-        "PAUSE" => 0x13,
-        "SCROLLLOCK" => 0x91,
-        "`" | "BACKTICK" | "GRAVE" => 0xC0,
-        "-" | "MINUS" => 0xBD,
-        "=" | "EQUALS" => 0xBB,
-        "[" => 0xDB,
-        "]" => 0xDD,
-        ";" => 0xBA,
-        "'" => 0xDE,
-        "," => 0xBC,
-        "." => 0xBE,
-        "/" => 0xBF,
+        "INS" => 0x2D,
+        "DEL" => 0x2E,
+        "PGUP" => 0x21,
+        "PGDN" => 0x22,
+        "BACKTICK" | "GRAVE" => 0xC0,
+        "MINUS" => 0xBD,
+        "EQUALS" => 0xBB,
         "\\" => 0xDC,
         _ => return None,
     })
+}
+
+fn key_name(vk: u32) -> Option<String> {
+    match vk {
+        0x30..=0x39 | 0x41..=0x5A => Some((vk as u8 as char).to_string()),
+        0x70..=0x87 => Some(format!("F{}", vk - 0x70 + 1)),
+        0xDC => Some("\\".into()),
+        _ => NAMED_KEYS.iter().find(|(k, _)| *k == vk).map(|(_, n)| n.to_string()),
+    }
+}
+
+/// The settings-file spelling of a key press, e.g. `Ctrl+Shift+2`. Returns `None` for keys that
+/// cannot be a global shortcut: bare modifiers, unknown keys, and ordinary typing keys without
+/// Ctrl, Alt or Win (registering those would swallow them in every other program).
+pub fn hotkey_name(mods: u32, vk: u32) -> Option<String> {
+    let key = key_name(vk)?;
+    let standalone = matches!(vk, 0x70..=0x87 | 0x2C | 0x13 | 0x91);
+    if mods & (MOD_CTRL | MOD_ALT | MOD_WIN) == 0 && !standalone {
+        return None;
+    }
+    let mut out = String::new();
+    for (bit, name) in [(MOD_CTRL, "Ctrl"), (MOD_ALT, "Alt"), (MOD_SHIFT, "Shift"), (MOD_WIN, "Win")] {
+        if mods & bit != 0 {
+            out.push_str(name);
+            out.push('+');
+        }
+    }
+    out.push_str(&key);
+    Some(out)
 }
 
 #[cfg(test)]
@@ -172,17 +325,76 @@ mod tests {
     }
 
     #[test]
+    fn hotkey_names_round_trip_through_the_parser() {
+        for (mods, vk) in [
+            (MOD_CTRL | MOD_SHIFT, 0x32),
+            (MOD_ALT, 0x2C),
+            (0, 0x7B),
+            (MOD_WIN | MOD_SHIFT, 0x41),
+            (MOD_CTRL | MOD_ALT, 0xBF),
+            (MOD_CTRL, 0x25),
+        ] {
+            let name = hotkey_name(mods, vk).unwrap();
+            assert_eq!(parse_hotkey(&name), Some((mods, vk)), "{name}");
+        }
+        assert_eq!(hotkey_name(MOD_CTRL | MOD_SHIFT, 0x36).unwrap(), "Ctrl+Shift+6");
+    }
+
+    #[test]
+    fn keys_that_would_hijack_typing_are_refused() {
+        assert_eq!(hotkey_name(0, 0x41), None, "a bare letter");
+        assert_eq!(hotkey_name(MOD_SHIFT, 0x41), None, "Shift+letter is still typing");
+        assert_eq!(hotkey_name(MOD_CTRL, 0x11), None, "a modifier on its own");
+        assert!(hotkey_name(0, 0x2C).is_some(), "PrintScreen alone is fine");
+    }
+
+    #[test]
     fn partial_settings_file_keeps_defaults() {
-        let s = Settings::from_json(r#"{ "esc_copies": false, "hotkeys": { "area": "PrintScreen" } }"#);
+        let s = Settings::from_json(r#"{ "version": 2, "esc_copies": false, "hotkeys": { "area": "PrintScreen" } }"#);
         assert!(!s.esc_copies);
         assert_eq!(s.hotkeys.area, "PrintScreen");
         assert_eq!(s.hotkeys.fullscreen, "Ctrl+Shift+1");
+        assert_eq!(s.hotkeys.ocr, "Ctrl+Shift+6");
         assert!(s.wheel_zooms);
     }
 
     #[test]
     fn settings_round_trip() {
-        let s = Settings::default();
-        assert_eq!(Settings::from_json(&s.to_json()), s);
+        let mut s = Settings::default();
+        s.save_folders = vec!["D:\\Shots".into(), "E:\\Backup".into()];
+        s.on_close_edited = OnClose::Save;
+        let (back, upgraded) = Settings::load(&s.to_json());
+        assert_eq!(back, s);
+        assert!(!upgraded);
+        assert!(s.to_json().contains("\"on_close_edited\": \"save\""));
+        assert!(!s.to_json().contains("\"save_folder\""), "the legacy field is never written");
+    }
+
+    #[test]
+    fn version_1_files_are_upgraded() {
+        // Exactly what version 0.1 wrote on first run, plus a custom folder.
+        let old = r#"{
+            "hotkeys": { "area": "Ctrl+Shift+2" },
+            "after_capture": { "open_editor": true, "copy_to_clipboard": false, "save_to_folder": false },
+            "save_folder": "D:\\Shots",
+            "esc_copies": true
+        }"#;
+        let (s, upgraded) = Settings::load(old);
+        assert!(upgraded);
+        assert_eq!(s.version, SETTINGS_VERSION);
+        assert!(s.after_capture.save_to_folder, "auto-save becomes the default");
+        assert_eq!(s.save_folders, vec!["D:\\Shots".to_string()]);
+    }
+
+    #[test]
+    fn a_choice_made_in_version_2_is_respected() {
+        let (s, upgraded) = Settings::load(r#"{ "version": 2, "after_capture": { "save_to_folder": false } }"#);
+        assert!(!upgraded);
+        assert!(!s.after_capture.save_to_folder);
+    }
+
+    #[test]
+    fn unreadable_files_fall_back_to_defaults() {
+        assert_eq!(Settings::from_json("not json"), Settings::default());
     }
 }

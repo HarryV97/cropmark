@@ -1,6 +1,6 @@
 [package]
 name = "glint"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "A fast, lightweight screenshot and annotation tool for Windows"
 license = "MIT"
@@ -36,6 +36,7 @@ features = [
   "Win32_System_Threading",
   "Win32_System_SystemInformation",
   "Win32_System_Com",
+  "Win32_System_Com_Urlmon",
   "Win32_System_Registry",
   "Win32_UI_WindowsAndMessaging",
   "Win32_UI_Input_KeyboardAndMouse",
@@ -58,3 +59,20 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# WinRT (text recognition) and the COM folder picker need real interface bindings, which
+# windows-sys does not provide.
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.58"
+features = [
+  "Foundation",
+  "Foundation_Collections",
+  "Globalization",
+  "Graphics_Imaging",
+  "Media_Ocr",
+  "Storage_Streams",
+  "Win32_Foundation",
+  "Win32_System_Com",
+  "Win32_UI_Shell",
+  "Win32_UI_Shell_Common",
+]

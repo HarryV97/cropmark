@@ -1,5 +1,5 @@
 //! The Windows shell: tray icon, global hotkeys, capture, and the windows that host the
-//! platform-independent editor and overlay.
+//! platform-independent editor, overlay and settings UI.
 //!
 //! Re-entrancy rule used throughout: never call a Win32 function that can dispatch messages
 //! (DestroyWindow, ShowWindow, menus, dialogs, SendMessage) while a `RefCell` borrow of window or
@@ -10,6 +10,9 @@ mod clipboard;
 mod editor_win;
 mod overlay_win;
 mod pin;
+mod saver;
+mod settings_win;
+mod toast_win;
 mod util;
 
 use glint::draw::Canvas;
@@ -17,17 +20,18 @@ use glint::encode::{decode_png, encode_png, PngSpeed};
 use glint::font::Fonts;
 use glint::geom::RectI;
 use glint::image::Image;
-use glint::settings::{parse_hotkey, Hotkeys, Settings};
+use glint::settings::{parse_hotkey, HotkeyId, Hotkeys, Settings};
+use glint::update::{describe, is_newer, parse_manifest, UpdateInfo, UpdateStatus};
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::rc::Rc;
 use util::{copy_wide, wide, Surface};
-use windows_sys::Win32::Foundation::{
-    GetLastError, ERROR_ALREADY_EXISTS, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM,
-};
+use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
-use windows_sys::Win32::System::Com::CoTaskMemFree;
+use windows_sys::Win32::System::Com::Urlmon::URLDownloadToFileW;
+use windows_sys::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED};
 use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Registry::{
@@ -53,9 +57,22 @@ const MAIN_CLASS: &str = "GlintMain";
 const MUTEX_NAME: &str = "Local\\GlintSingleInstance";
 const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 
+/// Where the update check looks unless the settings file names another address.
+const DEFAULT_UPDATE_URL: &str = "https://github.com/HarryV97/shottr-for-window/releases/latest/download/version.json";
+const RELEASES_PAGE: &str = "https://github.com/HarryV97/shottr-for-window/releases/latest";
+
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_RUN_QUEUE: u32 = WM_APP + 2;
+const WM_SAVE_DONE: u32 = WM_APP + 3;
+const WM_OCR_DONE: u32 = WM_APP + 4;
+const WM_UPDATE_DONE: u32 = WM_APP + 5;
+
 const TIMER_DELAY: usize = 1;
+const TIMER_UPDATE_SOON: usize = 2;
+const TIMER_UPDATE_DAILY: usize = 3;
+const FIRST_UPDATE_CHECK_MS: u32 = 20_000;
+const DAY_MS: u32 = 24 * 60 * 60 * 1000;
+
 const TRAY_ID: u32 = 1;
 const MOD_NOREPEAT: u32 = 0x4000;
 
@@ -64,11 +81,11 @@ const M_SCREEN: usize = 2;
 const M_WINDOW: usize = 3;
 const M_REPEAT: usize = 4;
 const M_DELAYED: usize = 5;
+const M_OCR: usize = 6;
 const M_OPEN: usize = 10;
 const M_FOLDER: usize = 20;
 const M_SETTINGS: usize = 21;
-const M_RELOAD: usize = 22;
-const M_AUTOSTART: usize = 23;
+const M_UPDATE: usize = 30;
 const M_QUIT: usize = 99;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,11 +102,14 @@ pub enum Cmd {
     Repeat,
     /// The monitor under the cursor after a countdown.
     Delayed,
+    /// Drag over some text and copy what it says.
+    Ocr,
 }
 
 enum Queued {
     Cmd(Cmd),
     Open(String),
+    Settings,
     Quit,
 }
 
@@ -100,7 +120,17 @@ pub struct App {
     pub fonts: Rc<Fonts>,
     pub editor: HWND,
     pub overlay: HWND,
+    pub settings_win: HWND,
+    pub toast: HWND,
     pub last_area: Option<RectI>,
+    pub update: UpdateStatus,
+    pub hotkey_errors: Vec<(HotkeyId, String)>,
+    /// Version and build already announced, so the daily check does not nag about the same one.
+    update_announced: Option<(String, u64)>,
+    /// Paths handed to the saver during this run. A queued file does not exist on disk yet, so
+    /// name planning has to remember it or two captures in the same second would collide.
+    reserved: HashSet<PathBuf>,
+    saver: saver::Saver,
     queue: Vec<Queued>,
 }
 
@@ -113,7 +143,11 @@ pub fn app<R>(f: impl FnOnce(&mut App) -> R) -> R {
     APP.with(|a| f(a.borrow_mut().as_mut().expect("app state not initialised")))
 }
 
-// ---- files and settings -------------------------------------------------------------------
+pub fn version_text() -> String {
+    describe(glint::VERSION, glint::build_number())
+}
+
+// ---- settings -----------------------------------------------------------------------------
 
 fn config_dir() -> PathBuf {
     PathBuf::from(std::env::var("APPDATA").unwrap_or_else(|_| ".".into())).join(APP_NAME)
@@ -123,24 +157,48 @@ fn settings_path() -> PathBuf {
     config_dir().join("settings.json")
 }
 
+fn store_settings(s: &Settings) {
+    let _ = std::fs::create_dir_all(config_dir());
+    let _ = std::fs::write(settings_path(), s.to_json());
+}
+
 fn load_settings() -> Settings {
     match std::fs::read_to_string(settings_path()) {
-        Ok(s) => Settings::from_json(&s),
+        Ok(text) => {
+            let (s, upgraded) = Settings::load(&text);
+            if upgraded {
+                store_settings(&s);
+            }
+            s
+        }
         Err(_) => {
-            // First run: write the defaults so there is a file to edit.
             let s = Settings::default();
-            let _ = std::fs::create_dir_all(config_dir());
-            let _ = std::fs::write(settings_path(), s.to_json());
+            store_settings(&s);
             s
         }
     }
 }
 
-pub fn save_dir() -> PathBuf {
-    let custom = app(|a| a.settings.save_folder.trim().to_string());
-    if !custom.is_empty() {
-        return PathBuf::from(custom);
+/// Persist and apply new settings. With `register` false the global hotkeys are left alone
+/// (they are suspended while a shortcut is being recorded). Returns hotkey registration errors.
+pub unsafe fn apply_settings(new: Settings, register: bool) -> Vec<(HotkeyId, String)> {
+    store_settings(&new);
+    let (main, editor) = app(|a| {
+        a.settings = new.clone();
+        (a.main, a.editor)
+    });
+    if register {
+        let errors = register_hotkeys(main, &new.hotkeys);
+        app(|a| a.hotkey_errors = errors);
     }
+    editor_win::apply_settings(editor);
+    schedule_update_checks(main, new.check_updates, false);
+    app(|a| a.hotkey_errors.clone())
+}
+
+// ---- where pictures go --------------------------------------------------------------------
+
+fn default_save_dir() -> PathBuf {
     unsafe {
         let mut p: *mut u16 = null_mut();
         if SHGetKnownFolderPath(&FOLDERID_Pictures, 0, null_mut(), &mut p) == 0 && !p.is_null() {
@@ -153,46 +211,86 @@ pub fn save_dir() -> PathBuf {
     PathBuf::from(std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into())).join("Pictures").join("Screenshots")
 }
 
-/// `Glint 2026-11-27 14.03.22.png`: sorts chronologically and is legal on every filesystem.
-pub fn default_file_name() -> String {
+pub fn default_save_dir_text() -> String {
+    default_save_dir().to_string_lossy().into_owned()
+}
+
+/// Every folder a saved picture is written to.
+pub fn save_dirs() -> Vec<PathBuf> {
+    let custom: Vec<PathBuf> = app(|a| a.settings.save_folders.iter().map(|f| PathBuf::from(f.trim())).collect());
+    if custom.is_empty() {
+        vec![default_save_dir()]
+    } else {
+        custom
+    }
+}
+
+/// Short description of the save destination for the editor's name panel.
+pub fn save_hint() -> String {
+    let dirs = save_dirs();
+    let custom = app(|a| !a.settings.save_folders.is_empty());
+    let first = if custom { dirs[0].to_string_lossy().into_owned() } else { "Pictures\\Screenshots".to_string() };
+    match dirs.len() {
+        1 => first,
+        2 => format!("{first} and 1 more folder"),
+        n => format!("{first} and {} more folders", n - 1),
+    }
+}
+
+/// `Glint 2026-11-27 14.03.22`: sorts chronologically and is legal on every filesystem.
+pub fn default_base_name() -> String {
     unsafe {
         let mut t = std::mem::zeroed();
         GetLocalTime(&mut t);
-        format!(
-            "{} {:04}-{:02}-{:02} {:02}.{:02}.{:02}.png",
-            APP_NAME, t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
-        )
+        format!("{} {:04}-{:02}-{:02} {:02}.{:02}.{:02}", APP_NAME, t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
     }
 }
 
-fn write_png(path: &std::path::Path, img: &Image) -> Result<(), String> {
-    let bytes = encode_png(img, PngSpeed::Small)?;
-    std::fs::write(path, bytes).map_err(|e| e.to_string())
-}
-
-/// Save into the screenshots folder under a timestamped name, never overwriting.
-pub fn save_quick(img: &Image) -> Result<PathBuf, String> {
-    let dir = save_dir();
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let name = default_file_name();
-    let mut path = dir.join(&name);
-    let stem = name.trim_end_matches(".png").to_string();
+/// Decide the file paths for saving `name` into every screenshot folder.
+///
+/// A picture may overwrite files it wrote itself (`own`), but never anyone else's: if the name is
+/// taken in any folder, a numbered variant is used in all of them so the copies stay in step.
+/// Returns the name actually used and one path per folder.
+pub fn plan_save(name: &str, own: &HashSet<PathBuf>) -> (String, Vec<PathBuf>) {
+    let dirs = save_dirs();
+    let paths_for = |n: &str| -> Vec<PathBuf> { dirs.iter().map(|d| d.join(format!("{n}.png"))).collect() };
+    let free = |paths: &[PathBuf]| app(|a| paths.iter().all(|p| own.contains(p) || (!a.reserved.contains(p) && !p.exists())));
+    let mut candidate = name.to_string();
     let mut n = 2;
-    while path.exists() {
-        path = dir.join(format!("{stem} ({n}).png"));
+    let mut paths = paths_for(&candidate);
+    while !free(&paths) {
+        candidate = format!("{name} ({n})");
+        paths = paths_for(&candidate);
         n += 1;
     }
-    write_png(&path, img)?;
-    Ok(path)
+    app(|a| a.reserved.extend(paths.iter().cloned()));
+    (candidate, paths)
 }
 
-unsafe fn file_dialog(owner: HWND, save: bool) -> Option<PathBuf> {
+pub fn submit_save(job: saver::Job) {
+    app(|a| a.saver.submit(job));
+}
+
+fn file_name_of(p: &Path) -> String {
+    p.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+/// "Saved shot.png", or "... to 2 folders" when there are several destinations.
+pub fn saved_message(paths: &[PathBuf]) -> String {
+    match paths {
+        [] => "Nothing to save".into(),
+        [one] => format!("Saved {}", file_name_of(one)),
+        many => format!("Saved {} to {} folders", file_name_of(&many[0]), many.len()),
+    }
+}
+
+unsafe fn file_dialog(owner: HWND, suggested: Option<&str>) -> Option<PathBuf> {
     let mut file = [0u16; 1024];
-    if save {
-        copy_wide(&mut file, &default_file_name());
+    if let Some(name) = suggested {
+        copy_wide(&mut file, &format!("{name}.png"));
     }
     let filter: Vec<u16> = "PNG image (*.png)\0*.png\0\0".encode_utf16().collect();
-    let dir = wide(&save_dir().to_string_lossy());
+    let dir = wide(&save_dirs()[0].to_string_lossy());
     let ext = wide("png");
     let mut ofn: OPENFILENAMEW = std::mem::zeroed();
     ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
@@ -202,7 +300,7 @@ unsafe fn file_dialog(owner: HWND, save: bool) -> Option<PathBuf> {
     ofn.nMaxFile = file.len() as u32;
     ofn.lpstrInitialDir = dir.as_ptr();
     ofn.lpstrDefExt = ext.as_ptr();
-    let ok = if save {
+    let ok = if suggested.is_some() {
         ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
         GetSaveFileNameW(&mut ofn)
     } else {
@@ -217,18 +315,48 @@ unsafe fn file_dialog(owner: HWND, save: bool) -> Option<PathBuf> {
 }
 
 /// Ask where to save, then write. `Ok(None)` means the user cancelled.
-pub unsafe fn save_as(owner: HWND, img: &Image) -> Result<Option<PathBuf>, String> {
-    match file_dialog(owner, true) {
-        Some(path) => write_png(&path, img).map(|_| Some(path)),
-        None => Ok(None),
-    }
+pub unsafe fn save_as(owner: HWND, img: &Image, name: &str) -> Result<Option<PathBuf>, String> {
+    let Some(path) = file_dialog(owner, Some(name)) else { return Ok(None) };
+    let bytes = encode_png(img, PngSpeed::Small)?;
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    Ok(Some(path))
+}
+
+/// The modern Windows folder picker. `None` if cancelled or unavailable.
+pub unsafe fn pick_folder(owner: HWND) -> Option<String> {
+    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, SIGDN_FILESYSPATH};
+    let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+    let options = dialog.GetOptions().ok()?;
+    dialog.SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM).ok()?;
+    dialog.Show(windows::Win32::Foundation::HWND(owner)).ok()?;
+    let item = dialog.GetResult().ok()?;
+    let raw = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+    let path = raw.to_string().ok();
+    CoTaskMemFree(raw.0 as _);
+    path
 }
 
 unsafe fn open_file(path: &str) {
     match std::fs::read(path).map_err(|e| e.to_string()).and_then(|b| decode_png(&b)) {
-        Ok(img) => editor_win::open(img, None),
+        Ok(img) => {
+            // An opened file keeps its own name; saving writes a copy into the screenshot folders.
+            let name = Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(default_base_name);
+            editor_win::open(img, None, name, Vec::new());
+        }
         Err(e) => notify("Could not open image", &format!("{path}\n{e}")),
     }
+}
+
+pub unsafe fn shell_open(file: &str, params: &str) {
+    let params_w = wide(&format!("\"{params}\""));
+    let p = if params.is_empty() { null() } else { params_w.as_ptr() };
+    ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(file).as_ptr(), p, null(), SW_SHOWNORMAL);
+}
+
+pub unsafe fn open_folder(path: &str) {
+    let _ = std::fs::create_dir_all(path);
+    shell_open(path, "");
 }
 
 // ---- tray ---------------------------------------------------------------------------------
@@ -266,7 +394,8 @@ unsafe fn tray_add(main: HWND, icon: HICON) {
     Shell_NotifyIconW(NIM_ADD, &d);
 }
 
-/// Show a notification balloon from the tray icon.
+/// A Windows notification from the tray icon, for things worth keeping in the notification
+/// centre. Passing confirmations use [`toast_win::show`] instead.
 pub fn notify(title: &str, text: &str) {
     unsafe {
         let main = app(|a| a.main);
@@ -280,29 +409,32 @@ pub fn notify(title: &str, text: &str) {
 }
 
 unsafe fn show_tray_menu(main: HWND) {
-    let (hk, delay) = app(|a| (a.settings.hotkeys.clone(), a.settings.delay_seconds));
+    let (hk, delay, update) = app(|a| (a.settings.hotkeys.clone(), a.settings.delay_seconds, a.update.clone()));
     let menu = CreatePopupMenu();
-    let add = |id: usize, label: &str, key: &str, flags: u32| {
+    let add = |id: usize, label: &str, key: &str| {
         let text = if key.trim().is_empty() { label.to_string() } else { format!("{label}\t{key}") };
-        AppendMenuW(menu, MF_STRING | flags, id, wide(&text).as_ptr());
+        AppendMenuW(menu, MF_STRING, id, wide(&text).as_ptr());
     };
     let sep = || {
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
     };
-    add(M_AREA, "Capture area", &hk.area, 0);
-    add(M_SCREEN, "Capture screen", &hk.fullscreen, 0);
-    add(M_WINDOW, "Capture window…", &hk.window, 0);
-    add(M_REPEAT, "Repeat last area", &hk.repeat_area, 0);
-    add(M_DELAYED, &format!("Capture screen in {delay} s"), &hk.delayed_fullscreen, 0);
+    if let UpdateStatus::Available(info) = &update {
+        add(M_UPDATE, &format!("Download update {}…", describe(&info.version, info.build)), "");
+        sep();
+    }
+    add(M_AREA, "Capture area", &hk.area);
+    add(M_SCREEN, "Capture screen", &hk.fullscreen);
+    add(M_WINDOW, "Capture window…", &hk.window);
+    add(M_REPEAT, "Repeat last area", &hk.repeat_area);
+    add(M_DELAYED, &format!("Capture screen in {delay} s"), &hk.delayed_fullscreen);
+    add(M_OCR, "Copy text from screen", &hk.ocr);
     sep();
-    add(M_OPEN, "Open image…", "", 0);
-    add(M_FOLDER, "Open screenshots folder", "", 0);
+    add(M_OPEN, "Open image…", "");
+    add(M_FOLDER, "Open screenshots folder", "");
     sep();
-    add(M_SETTINGS, "Edit settings…", "", 0);
-    add(M_RELOAD, "Reload settings", "", 0);
-    add(M_AUTOSTART, "Start with Windows", "", if autostart_enabled() { MF_CHECKED } else { 0 });
+    add(M_SETTINGS, "Settings…", "");
     sep();
-    add(M_QUIT, "Quit", "", 0);
+    add(M_QUIT, "Quit", "");
 
     let mut pt = POINT { x: 0, y: 0 };
     GetCursorPos(&mut pt);
@@ -323,19 +455,15 @@ unsafe fn show_tray_menu(main: HWND) {
         M_WINDOW => capture(Cmd::PickWindow),
         M_REPEAT => capture(Cmd::Repeat),
         M_DELAYED => run_cmd(Cmd::Delayed),
+        M_OCR => capture(Cmd::Ocr),
         M_OPEN => {
-            if let Some(p) = file_dialog(main, false) {
+            if let Some(p) = file_dialog(main, None) {
                 open_file(&p.to_string_lossy());
             }
         }
-        M_FOLDER => {
-            let dir = save_dir();
-            let _ = std::fs::create_dir_all(&dir);
-            shell_open(&dir.to_string_lossy(), "");
-        }
-        M_SETTINGS => shell_open("notepad.exe", &settings_path().to_string_lossy()),
-        M_RELOAD => reload_settings(true),
-        M_AUTOSTART => set_autostart(!autostart_enabled()),
+        M_FOLDER => open_folder(&save_dirs()[0].to_string_lossy()),
+        M_SETTINGS => settings_win::open(),
+        M_UPDATE => open_update_page(),
         M_QUIT => {
             DestroyWindow(main);
         }
@@ -343,56 +471,38 @@ unsafe fn show_tray_menu(main: HWND) {
     }
 }
 
-unsafe fn shell_open(file: &str, params: &str) {
-    let params_w = wide(&format!("\"{params}\""));
-    let p = if params.is_empty() { null() } else { params_w.as_ptr() };
-    ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(file).as_ptr(), p, null(), SW_SHOWNORMAL);
-}
-
 // ---- hotkeys and autostart ----------------------------------------------------------------
 
-fn hotkey_table(hk: &Hotkeys) -> [(i32, &String, &'static str); 5] {
-    [
-        (M_AREA as i32, &hk.area, "area"),
-        (M_SCREEN as i32, &hk.fullscreen, "fullscreen"),
-        (M_WINDOW as i32, &hk.window, "window"),
-        (M_REPEAT as i32, &hk.repeat_area, "repeat_area"),
-        (M_DELAYED as i32, &hk.delayed_fullscreen, "delayed_fullscreen"),
-    ]
+fn hotkey_slot(id: HotkeyId) -> i32 {
+    HotkeyId::ALL.iter().position(|h| *h == id).unwrap_or(0) as i32 + 1
 }
 
-/// (Re)register every global hotkey. Returns a description of each one that failed.
-unsafe fn register_hotkeys(main: HWND, hk: &Hotkeys) -> Vec<String> {
+pub unsafe fn unregister_hotkeys() {
+    let main = app(|a| a.main);
+    for id in HotkeyId::ALL {
+        UnregisterHotKey(main, hotkey_slot(id));
+    }
+}
+
+/// (Re)register every global hotkey. Returns each one that failed, with the reason.
+pub unsafe fn register_hotkeys(main: HWND, hk: &Hotkeys) -> Vec<(HotkeyId, String)> {
     let mut failed = Vec::new();
-    for (id, spec, name) in hotkey_table(hk) {
-        UnregisterHotKey(main, id);
+    for id in HotkeyId::ALL {
+        UnregisterHotKey(main, hotkey_slot(id));
+        let spec = hk.get(id);
         if spec.trim().is_empty() {
             continue;
         }
         match parse_hotkey(spec) {
             Some((mods, vk)) => {
-                if RegisterHotKey(main, id, mods | MOD_NOREPEAT, vk) == 0 {
-                    failed.push(format!("{spec} is already used by another program"));
+                if RegisterHotKey(main, hotkey_slot(id), mods | MOD_NOREPEAT, vk) == 0 {
+                    failed.push((id, "Already used by another program".to_string()));
                 }
             }
-            None => failed.push(format!("\"{spec}\" ({name}) is not a valid shortcut")),
+            None => failed.push((id, "Not a valid shortcut".to_string())),
         }
     }
     failed
-}
-
-unsafe fn reload_settings(announce: bool) {
-    let settings = load_settings();
-    let main = app(|a| {
-        a.settings = settings.clone();
-        a.main
-    });
-    let failed = register_hotkeys(main, &settings.hotkeys);
-    if !failed.is_empty() {
-        notify("Some shortcuts are unavailable", &failed.join("\n"));
-    } else if announce {
-        notify(APP_NAME, "Settings reloaded");
-    }
 }
 
 unsafe fn open_run_key(access: u32) -> Option<HKEY> {
@@ -404,7 +514,7 @@ unsafe fn open_run_key(access: u32) -> Option<HKEY> {
     }
 }
 
-fn autostart_enabled() -> bool {
+pub fn autostart_enabled() -> bool {
     unsafe {
         let Some(key) = open_run_key(KEY_QUERY_VALUE) else { return false };
         let found = RegQueryValueExW(key, wide(APP_NAME).as_ptr(), null(), null_mut(), null_mut(), null_mut()) == 0;
@@ -413,7 +523,7 @@ fn autostart_enabled() -> bool {
     }
 }
 
-fn set_autostart(on: bool) {
+pub fn set_autostart(on: bool) {
     unsafe {
         let Some(key) = open_run_key(KEY_SET_VALUE) else { return };
         if on {
@@ -436,8 +546,9 @@ pub unsafe fn run_cmd(cmd: Cmd) {
         return;
     }
     match cmd {
-        Cmd::Area => overlay_win::start(false),
-        Cmd::PickWindow => overlay_win::start(true),
+        Cmd::Area => overlay_win::start(overlay_win::Mode::Area),
+        Cmd::PickWindow => overlay_win::start(overlay_win::Mode::Window),
+        Cmd::Ocr => overlay_win::start(overlay_win::Mode::Text),
         Cmd::Screen => {
             let (x, y) = capture::cursor_pos();
             let mon = capture::monitor_at(x, y).rect;
@@ -453,7 +564,7 @@ pub unsafe fn run_cmd(cmd: Cmd) {
         }
         Cmd::Repeat => match app(|a| a.last_area) {
             Some(r) => grab(r, true),
-            None => overlay_win::start(false),
+            None => overlay_win::start(overlay_win::Mode::Area),
         },
         Cmd::Delayed => {
             let (main, secs) = app(|a| (a.main, a.settings.delay_seconds.clamp(1, 60)));
@@ -483,20 +594,145 @@ pub unsafe fn finish_capture(img: Image, screen_rect: RectI, is_area: bool) {
         }
         (a.settings.after_capture.clone(), a.main)
     });
-    let mut notes: Vec<String> = Vec::new();
-    if after.copy_to_clipboard && clipboard::set_image(main, img.clone()) {
-        notes.push("Copied to clipboard".into());
+    let (name, paths) = if after.save_to_folder {
+        plan_save(&default_base_name(), &HashSet::new())
+    } else {
+        (default_base_name(), Vec::new())
+    };
+    if after.copy_to_clipboard {
+        clipboard::set_image(main, img.clone());
     }
-    if after.save_to_folder {
-        match save_quick(&img) {
-            Ok(p) => notes.push(format!("Saved {}", p.file_name().unwrap_or_default().to_string_lossy())),
-            Err(e) => notes.push(format!("Save failed: {e}")),
-        }
+    if !paths.is_empty() {
+        // With the editor open the save is silent; without it, say where the picture went.
+        submit_save(saver::Job { img: img.clone(), paths: paths.clone(), reply_to: 0, announce: !after.open_editor });
     }
     if after.open_editor {
-        editor_win::open(img, Some(screen_rect));
-    } else if !notes.is_empty() {
-        notify("Screenshot taken", &notes.join("\n"));
+        editor_win::open(img, Some(screen_rect), name, paths);
+    } else if after.copy_to_clipboard && paths.is_empty() {
+        toast_win::show("Copied to clipboard");
+    }
+}
+
+// ---- text recognition ---------------------------------------------------------------------
+
+/// Recognise the text in `img` on a worker thread; the result arrives as `WM_OCR_DONE`.
+pub unsafe fn start_ocr(img: Image) {
+    let (main, keep_breaks) = app(|a| (a.main as isize, a.settings.ocr_keep_line_breaks));
+    std::thread::spawn(move || {
+        let result = glint::ocr::recognize(&img, keep_breaks);
+        let ptr = Box::into_raw(Box::new(result));
+        unsafe {
+            if PostMessageW(main as HWND, WM_OCR_DONE, 0, ptr as isize) == 0 {
+                drop(Box::from_raw(ptr));
+            }
+        }
+    });
+}
+
+unsafe fn ocr_done(main: HWND, result: Result<String, String>) {
+    match result {
+        Ok(text) if text.trim().is_empty() => toast_win::show("No text found there"),
+        Ok(text) => {
+            if clipboard::set_text(main, &text) {
+                toast_win::show(&format!("Copied text: {text}"));
+            } else {
+                toast_win::show("The clipboard is busy, try again");
+            }
+        }
+        Err(e) => notify("Text recognition", &e),
+    }
+}
+
+// ---- updates ------------------------------------------------------------------------------
+
+fn fetch_manifest(url: &str) -> Result<UpdateInfo, String> {
+    let local = url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost");
+    if !url.starts_with("https://") && !local {
+        return Err("the update address must start with https://".into());
+    }
+    let tmp = std::env::temp_dir().join(format!("glint-update-{}.json", std::process::id()));
+    // A changing query string keeps Windows from answering out of its download cache.
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let full = format!("{url}{}t={stamp}", if url.contains('?') { '&' } else { '?' });
+    let hr = unsafe {
+        CoInitializeEx(null(), COINIT_MULTITHREADED as u32);
+        let hr = URLDownloadToFileW(null_mut(), wide(&full).as_ptr(), wide(&tmp.to_string_lossy()).as_ptr(), 0, null_mut());
+        CoUninitialize();
+        hr
+    };
+    if hr != 0 {
+        return Err("the update address could not be reached".into());
+    }
+    let too_big = std::fs::metadata(&tmp).map(|m| m.len() > 64 * 1024).unwrap_or(true);
+    let text = if too_big { Err(()) } else { std::fs::read_to_string(&tmp).map_err(|_| ()) };
+    let _ = std::fs::remove_file(&tmp);
+    parse_manifest(&text.map_err(|_| "the update information was not readable".to_string())?)
+}
+
+/// Look for a newer build on a worker thread; the result arrives as `WM_UPDATE_DONE`.
+pub unsafe fn check_updates() {
+    let started = app(|a| {
+        if a.update == UpdateStatus::Checking {
+            return None;
+        }
+        a.update = UpdateStatus::Checking;
+        let url = a.settings.update_url.trim();
+        Some((a.main as isize, if url.is_empty() { DEFAULT_UPDATE_URL.to_string() } else { url.to_string() }))
+    });
+    let Some((main, url)) = started else { return };
+    settings_win::refresh_update();
+    std::thread::spawn(move || {
+        let ptr = Box::into_raw(Box::new(fetch_manifest(&url)));
+        unsafe {
+            if PostMessageW(main as HWND, WM_UPDATE_DONE, 0, ptr as isize) == 0 {
+                drop(Box::from_raw(ptr));
+            }
+        }
+    });
+}
+
+unsafe fn update_done(result: Result<UpdateInfo, String>) {
+    let status = match result {
+        Ok(info) if is_newer(glint::VERSION, glint::build_number(), &info) => UpdateStatus::Available(info),
+        Ok(_) => UpdateStatus::UpToDate,
+        Err(e) => UpdateStatus::Failed(e),
+    };
+    let announce = app(|a| {
+        a.update = status.clone();
+        match &status {
+            UpdateStatus::Available(info) => {
+                let key = (info.version.clone(), info.build);
+                let fresh = a.update_announced.as_ref() != Some(&key);
+                a.update_announced = Some(key);
+                fresh.then(|| describe(&info.version, info.build))
+            }
+            _ => None,
+        }
+    });
+    if let Some(version) = announce {
+        notify("A Glint update is available", &format!("Version {version} is ready. Open the tray menu to download it."));
+    }
+    settings_win::refresh_update();
+}
+
+pub unsafe fn open_update_page() {
+    let page = app(|a| match &a.update {
+        UpdateStatus::Available(info) if !info.page.is_empty() => info.page.clone(),
+        _ => RELEASES_PAGE.to_string(),
+    });
+    shell_open(&page, "");
+}
+
+/// Arm or disarm the automatic checks. `at_startup` also schedules one shortly after launch.
+unsafe fn schedule_update_checks(main: HWND, enabled: bool, at_startup: bool) {
+    KillTimer(main, TIMER_UPDATE_DAILY);
+    if enabled {
+        SetTimer(main, TIMER_UPDATE_DAILY, DAY_MS, None);
+        if at_startup {
+            SetTimer(main, TIMER_UPDATE_SOON, FIRST_UPDATE_CHECK_MS, None);
+        }
+    } else {
+        KillTimer(main, TIMER_UPDATE_SOON);
     }
 }
 
@@ -511,10 +747,12 @@ fn parse_cli(args: &[String]) -> Option<Queued> {
         "active-window" => Queued::Cmd(Cmd::ActiveWindow),
         "repeat" => Queued::Cmd(Cmd::Repeat),
         "delay" | "delayed" => Queued::Cmd(Cmd::Delayed),
+        "ocr" | "text" => Queued::Cmd(Cmd::Ocr),
+        "settings" => Queued::Settings,
         "open" => Queued::Open(args.get(1)?.clone()),
         "quit" | "exit" => Queued::Quit,
         // A bare path (e.g. from "Open with") opens that image.
-        _ if std::path::Path::new(&args[0]).is_file() => Queued::Open(args[0].clone()),
+        _ if Path::new(&args[0]).is_file() => Queued::Open(args[0].clone()),
         _ => return None,
     })
 }
@@ -541,6 +779,7 @@ unsafe fn run_queue(main: HWND) {
         match q {
             Queued::Cmd(c) => run_cmd(c),
             Queued::Open(path) => open_file(&path),
+            Queued::Settings => settings_win::open(),
             Queued::Quit => {
                 DestroyWindow(main);
                 break;
@@ -551,16 +790,45 @@ unsafe fn run_queue(main: HWND) {
 
 // ---- main window --------------------------------------------------------------------------
 
+unsafe fn save_done(done: saver::Done) {
+    let editor = app(|a| {
+        // The files exist now (or never will), so their names no longer need holding.
+        for p in &done.paths {
+            a.reserved.remove(p);
+        }
+        a.editor
+    });
+    let to_editor = done.reply_to != 0 && done.reply_to == editor as isize;
+    if !done.errors.is_empty() {
+        let msg = format!("Save failed: {}", done.errors.join("; "));
+        if to_editor {
+            editor_win::save_failed(editor, &msg);
+        } else {
+            notify("Could not save the screenshot", &done.errors.join("\n"));
+        }
+    } else if done.announce {
+        let msg = saved_message(&done.paths);
+        if to_editor {
+            editor_win::toast(editor, msg);
+        } else {
+            toast_win::show(&msg);
+        }
+    }
+}
+
 unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_HOTKEY => {
-            run_cmd(match wp {
-                M_AREA => Cmd::Area,
-                M_SCREEN => Cmd::Screen,
-                M_WINDOW => Cmd::ActiveWindow,
-                M_REPEAT => Cmd::Repeat,
-                _ => Cmd::Delayed,
-            });
+            if let Some(id) = HotkeyId::ALL.get((wp as usize).wrapping_sub(1)) {
+                run_cmd(match id {
+                    HotkeyId::Area => Cmd::Area,
+                    HotkeyId::Fullscreen => Cmd::Screen,
+                    HotkeyId::Window => Cmd::ActiveWindow,
+                    HotkeyId::Repeat => Cmd::Repeat,
+                    HotkeyId::Delayed => Cmd::Delayed,
+                    HotkeyId::Ocr => Cmd::Ocr,
+                });
+            }
             0
         }
         WM_TRAY => {
@@ -587,9 +855,31 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             run_queue(hwnd);
             0
         }
-        WM_TIMER if wp == TIMER_DELAY => {
-            KillTimer(hwnd, TIMER_DELAY);
-            run_cmd(Cmd::Screen);
+        WM_SAVE_DONE => {
+            save_done(*Box::from_raw(lp as *mut saver::Done));
+            0
+        }
+        WM_OCR_DONE => {
+            ocr_done(hwnd, *Box::from_raw(lp as *mut Result<String, String>));
+            0
+        }
+        WM_UPDATE_DONE => {
+            update_done(*Box::from_raw(lp as *mut Result<UpdateInfo, String>));
+            0
+        }
+        WM_TIMER => {
+            match wp {
+                TIMER_DELAY => {
+                    KillTimer(hwnd, TIMER_DELAY);
+                    run_cmd(Cmd::Screen);
+                }
+                TIMER_UPDATE_SOON => {
+                    KillTimer(hwnd, TIMER_UPDATE_SOON);
+                    check_updates();
+                }
+                TIMER_UPDATE_DAILY => check_updates(),
+                _ => {}
+            }
             0
         }
         WM_RENDERFORMAT => {
@@ -606,6 +896,8 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         }
         WM_DESTROY => {
             Shell_NotifyIconW(NIM_DELETE, &tray_data(hwnd));
+            // Let every queued save reach the disk before the process goes away.
+            app(|a| a.saver.finish());
             PostQuitMessage(0);
             0
         }
@@ -616,7 +908,7 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
 fn install_crash_log() {
     std::panic::set_hook(Box::new(|info| {
         let _ = std::fs::create_dir_all(config_dir());
-        let _ = std::fs::write(config_dir().join("crash.log"), format!("{info}\n"));
+        let _ = std::fs::write(config_dir().join("crash.log"), format!("{} {}\n{info}\n", APP_NAME, version_text()));
     }));
 }
 
@@ -631,6 +923,9 @@ pub fn run() {
             forward_to_running_instance(&args);
             return;
         }
+
+        // The file and folder dialogs are COM objects that expect a single-threaded apartment.
+        CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);
 
         let hinst = GetModuleHandleW(null());
         let Some(fonts) = Fonts::load_system() else {
@@ -654,14 +949,17 @@ pub fn run() {
         wc.lpszClassName = class.as_ptr();
         RegisterClassExW(&wc);
         editor_win::register(hinst, icon_big, icon_small);
+        settings_win::register(hinst, icon_big, icon_small);
         overlay_win::register(hinst);
         pin::register(hinst);
+        toast_win::register(hinst);
 
         let main = CreateWindowExW(0, class.as_ptr(), wide(APP_NAME).as_ptr(), 0, 0, 0, 0, 0, null_mut(), null_mut(), hinst, null());
         if main.is_null() {
             return;
         }
         let hotkeys = settings.hotkeys.clone();
+        let check_updates_enabled = settings.check_updates;
         APP.with(|a| {
             *a.borrow_mut() = Some(App {
                 hinst,
@@ -670,7 +968,14 @@ pub fn run() {
                 fonts: Rc::new(fonts),
                 editor: null_mut(),
                 overlay: null_mut(),
+                settings_win: null_mut(),
+                toast: null_mut(),
                 last_area: None,
+                update: UpdateStatus::Unknown,
+                hotkey_errors: Vec::new(),
+                update_announced: None,
+                reserved: HashSet::new(),
+                saver: saver::Saver::start(main, WM_SAVE_DONE),
                 queue: Vec::new(),
             })
         });
@@ -678,8 +983,11 @@ pub fn run() {
         tray_add(main, icon_small);
         let failed = register_hotkeys(main, &hotkeys);
         if !failed.is_empty() {
-            notify("Some shortcuts are unavailable", &failed.join("\n"));
+            let lines: Vec<String> = failed.iter().map(|(id, why)| format!("{} ({}): {why}", id.label(), hotkeys.get(*id))).collect();
+            notify("Some shortcuts are unavailable", &format!("{}\nChange them in Settings.", lines.join("\n")));
         }
+        app(|a| a.hotkey_errors = failed);
+        schedule_update_checks(main, check_updates_enabled, true);
 
         if let Some(q) = parse_cli(&args) {
             app(|a| a.queue.push(q));

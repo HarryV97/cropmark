@@ -7,6 +7,7 @@ use glint::font::Fonts;
 use glint::geom::{Pt, RectF, RectI};
 use glint::image::Image;
 use glint::input::{Button, Event, Key, Mods};
+use glint::settings::OnClose;
 use std::rc::Rc;
 
 const W: i32 = 900;
@@ -175,16 +176,10 @@ fn copy_with_a_marquee_copies_only_that_region() {
 }
 
 #[test]
-fn escape_peels_back_one_layer_at_a_time_then_copies_and_closes() {
-    let Some((mut ed, o)) = editor() else { return };
-    ed.set_tool(Tool::Rect);
-    drag(&mut ed, o, (50.0, 40.0), (150.0, 120.0));
+fn escape_on_an_untouched_capture_copies_and_closes() {
+    let Some((mut ed, _)) = editor() else { return };
     key(&mut ed, Key::Escape, Mods::NONE);
-    assert_eq!(ed.selection(), None, "first Esc only deselects");
-    assert!(ed.take_actions().is_empty());
-    key(&mut ed, Key::Escape, Mods::NONE);
-    let actions = ed.take_actions();
-    assert!(matches!(actions.as_slice(), [Action::Copy(_), Action::Close]), "second Esc copies and closes");
+    assert!(matches!(ed.take_actions().as_slice(), [Action::Copy(_), Action::Close]));
 }
 
 #[test]
@@ -193,6 +188,154 @@ fn escape_can_be_set_to_close_without_copying() {
     ed.esc_copies = false;
     key(&mut ed, Key::Escape, Mods::NONE);
     assert!(matches!(ed.take_actions().as_slice(), [Action::Close]));
+}
+
+#[test]
+fn closing_an_edited_picture_offers_to_save_it_under_a_name() {
+    let Some((mut ed, o)) = editor() else { return };
+    ed.set_name("Glint 2026-11-27 14.03.22");
+    ed.mark_saved(); // the raw capture was auto-saved
+    ed.set_tool(Tool::Rect);
+    drag(&mut ed, o, (50.0, 40.0), (150.0, 120.0));
+    assert!(ed.has_unsaved_changes());
+    assert_eq!(ed.title(), "Glint 2026-11-27 14.03.22 •");
+
+    key(&mut ed, Key::Escape, Mods::NONE);
+    assert_eq!(ed.selection(), None, "first Esc only deselects");
+    assert!(ed.take_actions().is_empty());
+
+    key(&mut ed, Key::Escape, Mods::NONE);
+    assert!(matches!(ed.take_actions().as_slice(), [Action::Copy(_)]), "copied, but not closed yet");
+    assert!(ed.is_prompt_open());
+
+    // Typing replaces the suggested name; Enter saves and closes.
+    for c in "login bug".chars() {
+        ed.handle(Event::Text(c), Mods::NONE);
+    }
+    // Letters typed into the name must not reach the tools behind the panel.
+    assert_eq!(ed.tool(), Tool::Rect);
+    key(&mut ed, Key::Enter, Mods::NONE);
+    let actions = ed.take_actions();
+    match actions.as_slice() {
+        [Action::Save { img, name }, Action::Close] => {
+            assert_eq!(name, "login bug");
+            assert_eq!((img.w, img.h), (400, 300));
+        }
+        _ => panic!("expected save then close, got {} actions", actions.len()),
+    }
+    assert!(!ed.has_unsaved_changes());
+}
+
+#[test]
+fn a_second_escape_at_the_save_question_leaves_without_saving() {
+    let Some((mut ed, o)) = editor() else { return };
+    ed.set_tool(Tool::Arrow);
+    drag(&mut ed, o, (50.0, 50.0), (150.0, 90.0));
+    key(&mut ed, Key::Escape, Mods::NONE);
+    key(&mut ed, Key::Escape, Mods::NONE);
+    assert!(ed.is_prompt_open());
+    ed.take_actions();
+    key(&mut ed, Key::Escape, Mods::NONE);
+    assert!(matches!(ed.take_actions().as_slice(), [Action::Close]));
+}
+
+#[test]
+fn keep_editing_dismisses_the_question_and_changes_nothing() {
+    let Some((mut ed, o)) = editor() else { return };
+    ed.set_tool(Tool::Arrow);
+    drag(&mut ed, o, (50.0, 50.0), (150.0, 90.0));
+    ed.request_close();
+    assert!(ed.is_prompt_open());
+    // A click outside the panel means "not now".
+    ed.handle(Event::MouseDown { button: Button::Left, x: 5.0, y: 60.0 }, Mods::NONE);
+    ed.handle(Event::MouseUp { button: Button::Left, x: 5.0, y: 60.0 }, Mods::NONE);
+    assert!(!ed.is_prompt_open());
+    assert!(ed.take_actions().is_empty());
+    assert_eq!(ed.doc.items.len(), 1);
+}
+
+#[test]
+fn the_close_behaviour_can_be_always_save_or_never_ask() {
+    let Some((mut ed, o)) = editor() else { return };
+    ed.set_name("shot");
+    ed.on_close = OnClose::Save;
+    ed.set_tool(Tool::Arrow);
+    drag(&mut ed, o, (50.0, 50.0), (150.0, 90.0));
+    ed.request_close();
+    assert!(matches!(ed.take_actions().as_slice(), [Action::Save { name, .. }, Action::Close] if name == "shot"));
+
+    let Some((mut ed, o)) = editor() else { return };
+    ed.on_close = OnClose::Discard;
+    ed.set_tool(Tool::Arrow);
+    drag(&mut ed, o, (50.0, 50.0), (150.0, 90.0));
+    ed.request_close();
+    assert!(matches!(ed.take_actions().as_slice(), [Action::Close]));
+}
+
+#[test]
+fn saving_first_means_closing_asks_nothing() {
+    let Some((mut ed, o)) = editor() else { return };
+    ed.set_name("shot");
+    ed.set_tool(Tool::Arrow);
+    drag(&mut ed, o, (50.0, 50.0), (150.0, 90.0));
+    key(&mut ed, Key::Char('S'), Mods::CTRL);
+    assert!(matches!(ed.take_actions().as_slice(), [Action::Save { name, .. }] if name == "shot"));
+    assert_eq!(ed.title(), "shot");
+    ed.request_close();
+    assert!(matches!(ed.take_actions().as_slice(), [Action::Close]));
+
+    // A further edit makes it ask again.
+    let Some((mut ed, o)) = editor() else { return };
+    ed.set_tool(Tool::Arrow);
+    drag(&mut ed, o, (50.0, 50.0), (150.0, 90.0));
+    key(&mut ed, Key::Char('S'), Mods::CTRL);
+    drag(&mut ed, o, (200.0, 50.0), (300.0, 90.0));
+    ed.take_actions();
+    ed.request_close();
+    assert!(ed.is_prompt_open());
+}
+
+#[test]
+fn a_save_writes_the_whole_picture_even_with_a_marquee() {
+    let Some((mut ed, o)) = editor() else { return };
+    ed.set_tool(Tool::Select);
+    drag(&mut ed, o, (10.0, 10.0), (110.0, 60.0));
+    key(&mut ed, Key::Char('S'), Mods::CTRL);
+    assert!(matches!(ed.take_actions().as_slice(), [Action::Save { img, .. }] if (img.w, img.h) == (400, 300)));
+}
+
+#[test]
+fn a_name_windows_would_reject_is_cleaned_and_an_empty_one_keeps_the_old_name() {
+    let Some((mut ed, o)) = editor() else { return };
+    ed.set_name("original");
+    ed.set_tool(Tool::Arrow);
+    drag(&mut ed, o, (50.0, 50.0), (150.0, 90.0));
+    ed.request_close();
+    for c in "a/b:c?.png".chars() {
+        ed.handle(Event::Text(c), Mods::NONE);
+    }
+    key(&mut ed, Key::Enter, Mods::NONE);
+    assert!(matches!(ed.take_actions().as_slice(), [Action::Save { name, .. }, Action::Close] if name == "abc"));
+
+    let Some((mut ed, o)) = editor() else { return };
+    ed.set_name("original");
+    ed.set_tool(Tool::Arrow);
+    drag(&mut ed, o, (50.0, 50.0), (150.0, 90.0));
+    ed.request_close();
+    key(&mut ed, Key::Backspace, Mods::NONE);
+    key(&mut ed, Key::Enter, Mods::NONE);
+    assert!(matches!(ed.take_actions().as_slice(), [Action::Save { name, .. }, Action::Close] if name == "original"));
+}
+
+#[test]
+fn ocr_uses_the_marquee_when_there_is_one() {
+    let Some((mut ed, o)) = editor() else { return };
+    key(&mut ed, Key::Char('T'), Mods::CTRL);
+    assert!(matches!(ed.take_actions().as_slice(), [Action::Ocr(img)] if (img.w, img.h) == (400, 300)));
+    ed.set_tool(Tool::Select);
+    drag(&mut ed, o, (10.0, 10.0), (110.0, 60.0));
+    key(&mut ed, Key::Char('T'), Mods::CTRL);
+    assert!(matches!(ed.take_actions().as_slice(), [Action::Ocr(img)] if (img.w, img.h) == (100, 50)));
 }
 
 #[test]

@@ -1,13 +1,15 @@
 //! The window that hosts the editor.
 
 use super::util::{drop_state, key_from_vk, lparam_xy, mods, set_state, state, wide, Surface};
-use super::{app, capture, clipboard, pin, save_as, save_quick, APP_NAME};
+use super::{app, capture, clipboard, pin, plan_save, save_as, save_hint, saved_message, saver, start_ocr, submit_save, APP_NAME};
 use glint::editor::{Action, Editor};
 use glint::geom::RectI;
 use glint::image::Image;
 use glint::input::{Button, Cursor, Event};
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::ffi::c_void;
+use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
@@ -15,14 +17,16 @@ use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, ClientToScreen, EndPaint, InvalidateRect, ScreenToClient, PAINTSTRUCT, SRCCOPY,
 };
 use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const CLASS: &str = "GlintEditor";
 const TIMER_TICK: usize = 1;
-const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
-const WM_MOUSELEAVE: u32 = 0x02A3;
-const WM_DPICHANGED: u32 = 0x02E0;
+pub const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+pub const WM_MOUSELEAVE: u32 = 0x02A3;
+pub const WM_DPICHANGED: u32 = 0x02E0;
 
 struct EditorState {
     ed: Editor,
@@ -32,6 +36,10 @@ struct EditorState {
     high_surrogate: Option<u16>,
     /// Where on screen the capture came from, used to place a pinned copy.
     origin: Option<RectI>,
+    /// Files this picture has been written to. It may overwrite these, and only these.
+    own_paths: HashSet<PathBuf>,
+    /// Title last given to the window, to avoid setting it on every mouse move.
+    title: String,
 }
 
 pub unsafe fn register(hinst: HINSTANCE, icon_big: HICON, icon_small: HICON) {
@@ -57,21 +65,52 @@ unsafe fn placement(img: &Image, mon: &capture::MonitorInfo) -> (i32, i32, i32, 
     (mon.work.x + (mon.work.w - w) / 2, mon.work.y + (mon.work.h - h) / 2, w, h)
 }
 
+/// Copy the user's current preferences into an editor.
+fn configure(ed: &mut Editor) {
+    let (wheel_zooms, esc_copies, on_close) = app(|a| (a.settings.wheel_zooms, a.settings.esc_copies, a.settings.on_close_edited));
+    ed.wheel_zooms = wheel_zooms;
+    ed.esc_copies = esc_copies;
+    ed.on_close = on_close;
+    ed.set_save_hint(save_hint());
+}
+
+/// Settings changed while an editor is open.
+pub unsafe fn apply_settings(hwnd: HWND) {
+    if hwnd.is_null() {
+        return;
+    }
+    if let Some(cell) = state::<EditorState>(hwnd) {
+        if let Ok(mut st) = cell.try_borrow_mut() {
+            configure(&mut st.ed);
+        }
+    }
+}
+
 /// Show `img` in the editor, reusing the existing window if there is one.
-/// `near` is the screen rectangle the capture came from, if any.
-pub unsafe fn open(img: Image, near: Option<RectI>) {
-    let (existing, hinst, fonts, wheel_zooms, esc_copies) =
-        app(|a| (a.editor, a.hinst, a.fonts.clone(), a.settings.wheel_zooms, a.settings.esc_copies));
+///
+/// `near` is the screen rectangle the capture came from, if any. `name` is the picture's file
+/// name without extension, and `saved_to` lists the files it has already been written to.
+pub unsafe fn open(img: Image, near: Option<RectI>, name: String, saved_to: Vec<PathBuf>) {
+    let (existing, hinst, fonts) = app(|a| (a.editor, a.hinst, a.fonts.clone()));
     let anchor = near.map(|r| (r.x + r.w / 2, r.y + r.h / 2)).unwrap_or_else(capture::cursor_pos);
     let mon = capture::monitor_at(anchor.0, anchor.1);
     let (x, y, w, h) = placement(&img, &mon);
+    let auto_saved = !saved_to.is_empty();
+    let own_paths: HashSet<PathBuf> = saved_to.into_iter().collect();
 
     if !existing.is_null() {
         if let Some(cell) = state::<EditorState>(existing) {
             if let Ok(mut st) = cell.try_borrow_mut() {
                 st.ed.set_image(img);
+                st.ed.set_name(name);
+                configure(&mut st.ed);
+                if auto_saved {
+                    st.ed.mark_saved();
+                }
                 st.origin = near;
+                st.own_paths = own_paths;
             }
+            sync_title(existing, cell);
         }
         if IsIconic(existing) != 0 {
             ShowWindow(existing, SW_RESTORE);
@@ -106,12 +145,39 @@ pub unsafe fn open(img: Image, near: Option<RectI>) {
     DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE as _, &dark as *const _ as *const c_void, 4);
 
     let mut ed = Editor::new(img, fonts, mon.scale);
-    ed.wheel_zooms = wheel_zooms;
-    ed.esc_copies = esc_copies;
-    set_state(hwnd, EditorState { ed, surf: None, tracking: false, high_surrogate: None, origin: near });
+    ed.set_name(name);
+    configure(&mut ed);
+    if auto_saved {
+        ed.mark_saved();
+    }
+    set_state(hwnd, EditorState { ed, surf: None, tracking: false, high_surrogate: None, origin: near, own_paths, title: String::new() });
     app(|a| a.editor = hwnd);
+    if let Some(cell) = state::<EditorState>(hwnd) {
+        sync_title(hwnd, cell);
+    }
     ShowWindow(hwnd, SW_SHOW);
     SetForegroundWindow(hwnd);
+    // Make sure typing goes to the editor even when it opens straight after the capture overlay.
+    SetFocus(hwnd);
+}
+
+/// Keep the window title showing the picture's name and whether it has unsaved edits.
+unsafe fn sync_title(hwnd: HWND, cell: &RefCell<EditorState>) {
+    let changed = match cell.try_borrow_mut() {
+        Ok(mut st) => {
+            let title = format!("{} - {}", st.ed.title(), APP_NAME);
+            if title != st.title {
+                st.title = title.clone();
+                Some(title)
+            } else {
+                None
+            }
+        }
+        Err(_) => None,
+    };
+    if let Some(title) = changed {
+        SetWindowTextW(hwnd, wide(&title).as_ptr());
+    }
 }
 
 unsafe fn paint(hwnd: HWND, cell: &RefCell<EditorState>) {
@@ -137,24 +203,50 @@ unsafe fn paint(hwnd: HWND, cell: &RefCell<EditorState>) {
     EndPaint(hwnd, &ps);
 }
 
-/// Feed one event to the editor, repaint, and carry out whatever it asked for.
-unsafe fn feed(hwnd: HWND, cell: &RefCell<EditorState>, ev: Event) {
+/// Run something against the editor, repaint, and carry out whatever it asked for.
+unsafe fn with_editor(hwnd: HWND, cell: &RefCell<EditorState>, f: impl FnOnce(&mut Editor)) {
     let actions = {
         let Ok(mut st) = cell.try_borrow_mut() else { return };
-        st.ed.handle(ev, mods());
+        f(&mut st.ed);
         st.ed.take_actions()
     };
     InvalidateRect(hwnd, null(), 0);
+    sync_title(hwnd, cell);
+    // Closing destroys the window and frees `cell`, so nothing may touch it after this call.
     run_actions(hwnd, cell, actions);
 }
 
-unsafe fn toast(hwnd: HWND, cell: &RefCell<EditorState>, msg: String) {
+unsafe fn feed(hwnd: HWND, cell: &RefCell<EditorState>, ev: Event) {
+    let m = mods();
+    with_editor(hwnd, cell, |ed| ed.handle(ev, m));
+}
+
+unsafe fn show_toast(hwnd: HWND, cell: &RefCell<EditorState>, msg: String) {
     if let Ok(mut st) = cell.try_borrow_mut() {
         st.ed.toast(msg);
         // The toast queues its own timer request; arm the timer here instead.
         st.ed.take_actions();
     }
     SetTimer(hwnd, TIMER_TICK, 1700, None);
+    InvalidateRect(hwnd, null(), 0);
+}
+
+/// Show a message in the editor from outside (a background save finishing).
+pub unsafe fn toast(hwnd: HWND, msg: String) {
+    if let Some(cell) = state::<EditorState>(hwnd) {
+        show_toast(hwnd, cell, msg);
+    }
+}
+
+/// A save the editor assumed would work did not: say so and let it ask again on close.
+pub unsafe fn save_failed(hwnd: HWND, msg: &str) {
+    if let Some(cell) = state::<EditorState>(hwnd) {
+        if let Ok(mut st) = cell.try_borrow_mut() {
+            st.ed.mark_unsaved();
+        }
+        show_toast(hwnd, cell, msg.to_string());
+        sync_title(hwnd, cell);
+    }
 }
 
 unsafe fn run_actions(hwnd: HWND, cell: &RefCell<EditorState>, actions: Vec<Action>) {
@@ -167,23 +259,37 @@ unsafe fn run_actions(hwnd: HWND, cell: &RefCell<EditorState>, actions: Vec<Acti
         match action {
             Action::Copy(img) => {
                 let ok = clipboard::set_image(main, img);
-                toast(hwnd, cell, if ok { "Copied to clipboard".into() } else { "The clipboard is busy, try again".into() });
+                show_toast(hwnd, cell, if ok { "Copied to clipboard".into() } else { "The clipboard is busy, try again".into() });
             }
             Action::CopyText(text) => {
                 clipboard::set_text(main, &text);
             }
-            Action::Save(img) => {
-                let msg = match save_quick(&img) {
-                    Ok(p) => format!("Saved {}", p.file_name().unwrap_or_default().to_string_lossy()),
-                    Err(e) => format!("Save failed: {e}"),
-                };
-                toast(hwnd, cell, msg);
+            Action::Save { img, name } => {
+                let own = cell.try_borrow().map(|st| st.own_paths.clone()).unwrap_or_default();
+                let (final_name, paths) = plan_save(&name, &own);
+                if let Ok(mut st) = cell.try_borrow_mut() {
+                    st.own_paths.extend(paths.iter().cloned());
+                    if final_name != name {
+                        st.ed.set_name(final_name);
+                    }
+                }
+                // If the editor is about to close, the confirmation appears on screen instead.
+                submit_save(saver::Job { img, paths, reply_to: hwnd as isize, announce: true });
             }
-            Action::SaveAs(img) => match save_as(hwnd, &img) {
-                Ok(Some(p)) => toast(hwnd, cell, format!("Saved {}", p.file_name().unwrap_or_default().to_string_lossy())),
+            Action::SaveAs { img, name } => match save_as(hwnd, &img, &name) {
+                Ok(Some(path)) => {
+                    if let Ok(mut st) = cell.try_borrow_mut() {
+                        st.ed.mark_saved();
+                    }
+                    show_toast(hwnd, cell, saved_message(&[path]));
+                }
                 Ok(None) => {}
-                Err(e) => toast(hwnd, cell, format!("Save failed: {e}")),
+                Err(e) => show_toast(hwnd, cell, format!("Save failed: {e}")),
             },
+            Action::Ocr(img) => {
+                show_toast(hwnd, cell, "Reading text…".into());
+                start_ocr(img);
+            }
             Action::Pin(img, offset) => {
                 // Put the pin exactly over the pixels it was cut from; failing that, over the editor.
                 let origin = cell.try_borrow().ok().and_then(|st| st.origin);
@@ -205,6 +311,7 @@ unsafe fn run_actions(hwnd: HWND, cell: &RefCell<EditorState>, actions: Vec<Acti
         }
     }
     InvalidateRect(hwnd, null(), 0);
+    sync_title(hwnd, cell);
     if close {
         DestroyWindow(hwnd);
     }
@@ -227,6 +334,10 @@ unsafe fn system_cursor(c: Cursor) -> HCURSOR {
     )
 }
 
+pub unsafe fn set_cursor(c: Cursor) {
+    SetCursor(system_cursor(c));
+}
+
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let Some(cell) = state::<EditorState>(hwnd) else { return DefWindowProcW(hwnd, msg, wp, lp) };
     let (x, y) = lparam_xy(lp);
@@ -239,6 +350,11 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         WM_ERASEBKGND => 1,
         WM_SIZE => {
             InvalidateRect(hwnd, null(), 0);
+            0
+        }
+        WM_CLOSE => {
+            // The close button goes through the editor so unsaved edits get their say.
+            with_editor(hwnd, cell, |ed| ed.request_close());
             0
         }
         WM_MOUSEMOVE => {
@@ -323,7 +439,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         WM_SETCURSOR => {
             if (lp & 0xFFFF) as u32 == HTCLIENT {
                 if let Ok(st) = cell.try_borrow() {
-                    SetCursor(system_cursor(st.ed.cursor()));
+                    set_cursor(st.ed.cursor());
                     return 1;
                 }
             }

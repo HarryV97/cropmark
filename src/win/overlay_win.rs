@@ -1,7 +1,7 @@
 //! The full-desktop window that hosts the area-selection overlay.
 
 use super::util::{drop_state, key_from_vk, lparam_xy, mods, set_state, state, wide, Surface};
-use super::{app, capture, finish_capture, notify};
+use super::{app, capture, finish_capture, notify, start_ocr};
 use glint::geom::RectI;
 use glint::input::{Button, Event, Key, Mods};
 use glint::overlay::{Overlay, OverlayAction};
@@ -14,8 +14,19 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const CLASS: &str = "GlintOverlay";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// Drag out a rectangle to capture as a picture.
+    Area,
+    /// Start in window-picking mode.
+    Window,
+    /// Drag over text to recognise and copy it.
+    Text,
+}
+
 struct OverlayState {
     ov: Overlay,
+    mode: Mode,
     surf: Surface,
     origin: (i32, i32),
     /// Set once the outcome is decided, so the deactivation that follows is not treated as a cancel.
@@ -33,8 +44,8 @@ pub unsafe fn register(hinst: HINSTANCE) {
     RegisterClassExW(&wc);
 }
 
-/// Freeze the screen and start a selection. `window_mode` starts in window-picking mode.
-pub unsafe fn start(window_mode: bool) {
+/// Freeze the screen and start a selection.
+pub unsafe fn start(mode: Mode) {
     let Some(shot) = capture::virtual_screen() else {
         notify("Capture failed", "Windows refused to hand over the screen contents.");
         return;
@@ -50,8 +61,12 @@ pub unsafe fn start(window_mode: bool) {
 
     let mut ov = Overlay::new(shot.img, monitors, windows, fonts, scale, lens);
     ov.set_mouse(cx - origin.0, cy - origin.1);
-    if window_mode {
-        ov.handle(Event::KeyDown(Key::Space), Mods::NONE);
+    match mode {
+        Mode::Window => {
+            ov.handle(Event::KeyDown(Key::Space), Mods::NONE);
+        }
+        Mode::Text => ov.set_text_mode(true),
+        Mode::Area => {}
     }
     // Paint before the window exists so it appears fully drawn, with no flash.
     ov.render(surf.pixels());
@@ -73,7 +88,7 @@ pub unsafe fn start(window_mode: bool) {
     if hwnd.is_null() {
         return;
     }
-    set_state(hwnd, OverlayState { ov, surf, origin, done: false });
+    set_state(hwnd, OverlayState { ov, mode, surf, origin, done: false });
     app(|a| a.overlay = hwnd);
     ShowWindow(hwnd, SW_SHOW);
     SetForegroundWindow(hwnd);
@@ -117,14 +132,16 @@ unsafe fn finish(hwnd: HWND, cell: &RefCell<OverlayState>, action: OverlayAction
             let picked = match cell.try_borrow_mut() {
                 Ok(mut st) => {
                     st.done = true;
-                    Some((st.ov.shot().crop(r), r.translate(st.origin.0, st.origin.1)))
+                    Some((st.ov.shot().crop(r), r.translate(st.origin.0, st.origin.1), st.mode))
                 }
                 Err(_) => None,
             };
             // The state is freed with the window, so `cell` must not be touched after this.
             DestroyWindow(hwnd);
-            if let Some((img, screen_rect)) = picked {
-                finish_capture(img, screen_rect, true);
+            match picked {
+                Some((img, _, Mode::Text)) => start_ocr(img),
+                Some((img, screen_rect, _)) => finish_capture(img, screen_rect, true),
+                None => {}
             }
         }
     }
