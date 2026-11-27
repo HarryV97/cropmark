@@ -18,6 +18,7 @@ pub mod ocr;
 pub mod overlay;
 pub mod settings;
 pub mod settings_ui;
+pub mod stitch;
 pub mod textfield;
 pub mod theme;
 pub mod update;

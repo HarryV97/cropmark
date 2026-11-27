@@ -18,6 +18,14 @@ const LENS_PIXELS: i32 = 13;
 /// Smallest selection that counts as deliberate rather than a stray click.
 const MIN_SELECTION: i32 = 3;
 
+/// What the selection will be used for. It only changes the on-screen hint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Purpose {
+    Picture,
+    Text,
+    Scroll,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OverlayAction {
     None,
@@ -39,8 +47,7 @@ pub struct Overlay {
     sel: Option<RectI>,
     moving: bool,
     window_mode: bool,
-    /// The selection is for text recognition rather than a picture; only the hint differs.
-    text_mode: bool,
+    purpose: Purpose,
     lens: bool,
     first: bool,
     prev_sel: Option<RectI>,
@@ -61,7 +68,7 @@ impl Overlay {
             sel: None,
             moving: false,
             window_mode: false,
-            text_mode: false,
+            purpose: Purpose::Picture,
             lens,
             first: true,
             prev_sel: None,
@@ -81,8 +88,8 @@ impl Overlay {
         self.sel
     }
 
-    pub fn set_text_mode(&mut self, on: bool) {
-        self.text_mode = on;
+    pub fn set_purpose(&mut self, purpose: Purpose) {
+        self.purpose = purpose;
     }
 
     pub fn set_mouse(&mut self, x: i32, y: i32) {
@@ -232,8 +239,10 @@ impl Overlay {
         if self.anchor.is_some() || (self.sel.is_some() && !self.window_mode) {
             return None;
         }
-        let text = if self.text_mode {
+        let text = if self.purpose == Purpose::Text {
             "Drag over the text you want to copy   ·   Esc: cancel"
+        } else if self.purpose == Purpose::Scroll && !self.window_mode {
+            "Drag over the part that scrolls, then let go   ·   Space: pick a window   ·   Esc: cancel"
         } else if self.window_mode {
             "Click a window to capture it   ·   Space: back to area   ·   Esc: cancel"
         } else {

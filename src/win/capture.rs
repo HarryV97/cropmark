@@ -60,6 +60,28 @@ pub fn virtual_screen() -> Option<Shot> {
     }
 }
 
+/// Grab one rectangle of the screen (screen coordinates). Used for scrolling capture, which
+/// looks at the same area many times a second and has no use for the rest of the desktop.
+pub fn region(r: RectI) -> Option<Image> {
+    if r.is_empty() {
+        return None;
+    }
+    unsafe {
+        let mut surf = Surface::new(r.w, r.h)?;
+        let screen = GetDC(null_mut());
+        let ok = BitBlt(surf.hdc, 0, 0, r.w, r.h, screen, r.x, r.y, SRCCOPY | CAPTUREBLT);
+        ReleaseDC(null_mut(), screen);
+        if ok == 0 {
+            return None;
+        }
+        let mut data = surf.pixels().to_vec();
+        for p in data.chunks_exact_mut(4) {
+            p[3] = 255;
+        }
+        Some(Image::from_bgra(r.w as u32, r.h as u32, data))
+    }
+}
+
 unsafe extern "system" fn monitor_cb(_mon: HMONITOR, _hdc: HDC, rect: *mut RECT, data: LPARAM) -> BOOL {
     let out = &mut *(data as *mut Vec<RectI>);
     out.push(rect_from(&*rect));

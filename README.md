@@ -24,7 +24,8 @@ your PC". Choose *More info*, then *Run anyway*.
 
 ## Status
 
-Version 0.3. Capture, annotate, save, copy, text recognition and settings all work.
+Version 0.4. Capture (including scrolling capture), annotate, save, copy, text recognition and
+settings all work.
 
 How it has been verified: the unit and behaviour tests pass on Linux and on a Windows runner
 (including text recognition against the real Windows recogniser), and the Windows executable has
@@ -45,6 +46,7 @@ Run `cropmark.exe`. An icon appears in the tray; click it for the menu.
 | `Ctrl+Shift+4` | Repeat the last area                         |
 | `Ctrl+Shift+5` | Capture the screen after a delay             |
 | `Ctrl+Shift+6` | Copy text from the screen (OCR)              |
+| `Ctrl+Shift+7` | Scrolling capture                            |
 
 All of them can be changed in Settings → Shortcuts.
 
@@ -60,6 +62,26 @@ All of them can be changed in Settings → Shortcuts.
 | Arrow keys         | Nudge the cursor 1 px (`Shift`: 10 px)             |
 | `L`                | Toggle the magnifier                               |
 | `Esc`, right-click | Cancel                                             |
+
+### Scrolling capture
+
+`Ctrl+Shift+7`, then drag over the part of a window that scrolls (or press `Space` and click the
+window). Cropmark scrolls it for you and joins what goes past into one tall picture, which then
+opens in the editor like any other capture. It stops at the end of the page, at the length limit
+(20,000 px unless changed in Settings → Capture & editor), or when you press `Esc` or click the
+status pill. Whatever was collected up to that point is kept.
+
+- Toolbars and footers that stay put while the page scrolls are kept once, at the top and bottom.
+- A scrollbar caught inside the selection is trimmed off.
+- Leave the mouse alone while it runs: Cropmark moves the pointer to send the scrolling.
+- Start with the page scrolled to where the picture should begin. It only scrolls downwards.
+
+It works by comparing frames, so it needs content that scrolls as a whole. Pages that load more
+as you go, or have video or animation in view, may stop early, and content that repeats exactly
+(an empty table, say) cannot always be measured correctly.
+
+In the editor a long capture is shown like a document: fitted to the window's width, starting at
+the top. The wheel, `Page Up`/`Page Down` and `Home`/`End` scroll it; `Ctrl`+wheel zooms.
 
 ### In the editor
 
@@ -156,7 +178,7 @@ repository's latest release. `update_url` in `settings.json` can point the check
 A second launch forwards its arguments to the running instance:
 
 ```
-cropmark area | screen | window | active-window | repeat | delay | ocr | settings | open <file.png> | quit
+cropmark area | screen | window | active-window | scroll | repeat | delay | ocr | settings | open <file.png> | quit
 ```
 
 ## Building
@@ -216,14 +238,14 @@ Wine has no text recogniser, so OCR can only be exercised on Windows.
 
 Roughly in the order they are planned:
 
-1. Scrolling capture.
-2. QR codes.
-3. Opening JPEG and other formats, opening from the clipboard, saving JPEG.
-4. A file-name template, and installing an update from inside the app.
-5. Backdrop (padding, gradient, rounded corners, shadow) and image overlay.
-6. More annotation styles: filled shapes, curved arrows, text backgrounds, custom colours,
+1. QR codes.
+2. Opening JPEG and other formats, opening from the clipboard, saving JPEG.
+3. A file-name template, and installing an update from inside the app.
+4. Backdrop (padding, gradient, rounded corners, shadow) and image overlay.
+5. More annotation styles: filled shapes, curved arrows, text backgrounds, custom colours,
    text-only blur.
-7. Capture history (restore previous), drag-out to other apps, upload.
+6. Capture history (restore previous), drag-out to other apps, upload.
+7. Scrolling capture upwards and sideways.
 
 Known limitations: text annotations use a single font with no fallback, so characters missing
 from Segoe UI (CJK, emoji) will not render; captures of HDR displays may look washed out.

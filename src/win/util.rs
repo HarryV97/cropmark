@@ -55,6 +55,8 @@ pub fn key_from_vk(vk: u32) -> Key {
         0x28 => Key::Down,
         0x24 => Key::Home,
         0x23 => Key::End,
+        0x21 => Key::PageUp,
+        0x22 => Key::PageDown,
         0xBB | 0x6B => Key::Plus,
         0xBD | 0x6D => Key::Minus,
         0x30..=0x39 | 0x41..=0x5A => Key::Char(vk as u8 as char),

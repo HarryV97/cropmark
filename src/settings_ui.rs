@@ -66,6 +66,7 @@ enum Id {
     FolderRemove(usize),
     CheckNow,
     GetUpdate,
+    ScrollMax(u32),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -328,6 +329,12 @@ impl SettingsUi {
                 self.actions.push(SettingsAction::Changed);
             }
             Id::AddFolder => self.actions.push(SettingsAction::PickFolder),
+            Id::ScrollMax(px) => {
+                if self.settings.scroll_max_height != px {
+                    self.settings.scroll_max_height = px;
+                    self.actions.push(SettingsAction::Changed);
+                }
+            }
             Id::CheckNow => {
                 self.update = UpdateStatus::Checking;
                 self.actions.push(SettingsAction::CheckUpdates);
@@ -563,6 +570,11 @@ impl SettingsUi {
         let tw = f.measure(&text, 13.5 * s, false);
         cv.text(f, value.x + (value.w - tw) * 0.5, value.y + 20.0 * s, &text, 13.5 * s, false, FG);
         l.y += 48.0 * s;
+
+        let current = self.settings.scroll_max_height;
+        let lengths = [(10_000u32, "10,000 px"), (20_000, "20,000 px"), (40_000, "40,000 px")];
+        let segs: Vec<(Id, &str, bool)> = lengths.iter().map(|(px, label)| (Id::ScrollMax(*px), *label, current == *px)).collect();
+        self.choice(cv, hits, l, "Longest scrolling capture", &segs);
 
         self.section(cv, l, "Editor");
         self.toggle(cv, hits, l, Toggle::WheelZooms, "Mouse wheel zooms", "When off, the wheel scrolls and Ctrl+wheel zooms.");

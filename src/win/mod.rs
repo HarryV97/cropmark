@@ -11,6 +11,7 @@ mod editor_win;
 mod overlay_win;
 mod pin;
 mod saver;
+mod scroll_win;
 mod settings_win;
 mod toast_win;
 mod util;
@@ -85,6 +86,7 @@ const M_WINDOW: usize = 3;
 const M_REPEAT: usize = 4;
 const M_DELAYED: usize = 5;
 const M_OCR: usize = 6;
+const M_SCROLL: usize = 7;
 const M_OPEN: usize = 10;
 const M_FOLDER: usize = 20;
 const M_SETTINGS: usize = 21;
@@ -107,6 +109,8 @@ pub enum Cmd {
     Delayed,
     /// Drag over some text and copy what it says.
     Ocr,
+    /// Drag over a scrolling area and capture all of it.
+    Scroll,
 }
 
 enum Queued {
@@ -125,6 +129,8 @@ pub struct App {
     pub overlay: HWND,
     pub settings_win: HWND,
     pub toast: HWND,
+    /// The status window of a scrolling capture in progress, if any.
+    pub scroll: HWND,
     pub last_area: Option<RectI>,
     pub update: UpdateStatus,
     pub hotkey_errors: Vec<(HotkeyId, String)>,
@@ -466,6 +472,7 @@ unsafe fn show_tray_menu(main: HWND) {
     add(M_AREA, "Capture area", &hk.area);
     add(M_SCREEN, "Capture screen", &hk.fullscreen);
     add(M_WINDOW, "Capture window…", &hk.window);
+    add(M_SCROLL, "Scrolling capture", &hk.scroll);
     add(M_REPEAT, "Repeat last area", &hk.repeat_area);
     add(M_DELAYED, &format!("Capture screen in {delay} s"), &hk.delayed_fullscreen);
     add(M_OCR, "Copy text from screen", &hk.ocr);
@@ -497,6 +504,7 @@ unsafe fn show_tray_menu(main: HWND) {
         M_REPEAT => capture(Cmd::Repeat),
         M_DELAYED => run_cmd(Cmd::Delayed),
         M_OCR => capture(Cmd::Ocr),
+        M_SCROLL => capture(Cmd::Scroll),
         M_OPEN => {
             if let Some(p) = file_dialog(main, None) {
                 open_file(&p.to_string_lossy());
@@ -582,14 +590,16 @@ pub fn set_autostart(on: bool) {
 // ---- capture commands ---------------------------------------------------------------------
 
 pub unsafe fn run_cmd(cmd: Cmd) {
-    if !app(|a| a.overlay.is_null()) {
-        // A selection is already in progress; a second capture on top of it helps nobody.
+    if !app(|a| a.overlay.is_null() && a.scroll.is_null()) {
+        // A selection or a scrolling capture is already in progress; a second capture on top
+        // of it helps nobody.
         return;
     }
     match cmd {
         Cmd::Area => overlay_win::start(overlay_win::Mode::Area),
         Cmd::PickWindow => overlay_win::start(overlay_win::Mode::Window),
         Cmd::Ocr => overlay_win::start(overlay_win::Mode::Text),
+        Cmd::Scroll => overlay_win::start(overlay_win::Mode::Scroll),
         Cmd::Screen => {
             let (x, y) = capture::cursor_pos();
             let mon = capture::monitor_at(x, y).rect;
@@ -789,6 +799,7 @@ fn parse_cli(args: &[String]) -> Option<Queued> {
         "repeat" => Queued::Cmd(Cmd::Repeat),
         "delay" | "delayed" => Queued::Cmd(Cmd::Delayed),
         "ocr" | "text" => Queued::Cmd(Cmd::Ocr),
+        "scroll" | "scrolling" => Queued::Cmd(Cmd::Scroll),
         "settings" => Queued::Settings,
         "open" => Queued::Open(args.get(1)?.clone()),
         "quit" | "exit" => Queued::Quit,
@@ -868,6 +879,7 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     HotkeyId::Repeat => Cmd::Repeat,
                     HotkeyId::Delayed => Cmd::Delayed,
                     HotkeyId::Ocr => Cmd::Ocr,
+                    HotkeyId::Scroll => Cmd::Scroll,
                 });
             }
             0
@@ -996,6 +1008,7 @@ pub fn run() {
         overlay_win::register(hinst);
         pin::register(hinst);
         toast_win::register(hinst);
+        scroll_win::register(hinst);
 
         let main = CreateWindowExW(0, class.as_ptr(), wide(APP_NAME).as_ptr(), 0, 0, 0, 0, 0, null_mut(), null_mut(), hinst, null());
         if main.is_null() {
@@ -1013,6 +1026,7 @@ pub fn run() {
                 overlay: null_mut(),
                 settings_win: null_mut(),
                 toast: null_mut(),
+                scroll: null_mut(),
                 last_area: None,
                 update: UpdateStatus::Unknown,
                 hotkey_errors: Vec::new(),

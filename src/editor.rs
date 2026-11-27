@@ -240,6 +240,9 @@ pub struct Editor {
     pan: Pt,
     /// True until the user zooms or pans, so the image keeps fitting as the window resizes.
     fitted: bool,
+    /// The picture is far taller than the window (a scrolling capture), so it is shown like a
+    /// document: fitted to the width, starting at the top, and the wheel scrolls it.
+    tall: bool,
 
     tool: Tool,
     color_idx: usize,
@@ -293,6 +296,7 @@ impl Editor {
             zoom: 1.0,
             pan: Pt::default(),
             fitted: true,
+            tall: false,
             tool: Tool::Arrow,
             color_idx: 0,
             width_idx: 1,
@@ -515,8 +519,42 @@ impl Editor {
         let margin = 2.0 * (20.0 * self.scale).round();
         let zx = (area.w as f32 - margin) / crop.w as f32;
         let zy = (area.h as f32 - margin) / crop.h as f32;
-        self.zoom = zx.min(zy).clamp(0.02, 1.0);
-        self.center();
+        // Shrinking a long scrolling capture until it all fits leaves an unreadable sliver.
+        let width_fit = zx.min(1.0);
+        self.tall = zy < width_fit * 0.4;
+        if self.tall {
+            self.zoom = width_fit.clamp(0.02, 1.0);
+            self.center();
+            self.pan.y = (area.y as f32 + margin * 0.5 - crop.y as f32 * self.zoom).round();
+        } else {
+            self.zoom = zx.min(zy).clamp(0.02, 1.0);
+            self.center();
+        }
+    }
+
+    pub fn is_document_view(&self) -> bool {
+        self.tall
+    }
+
+    /// Move the view vertically by `dy` screen pixels (positive moves the picture down).
+    fn scroll_view(&mut self, dy: f32) {
+        self.pan.y = (self.pan.y + dy).round();
+        self.fitted = false;
+        self.clamp_view_to_document();
+    }
+
+    /// In document view, stop at the top and bottom of the picture instead of scrolling it away.
+    fn clamp_view_to_document(&mut self) {
+        let area = self.canvas_rect().to_f();
+        let v = self.view_rect(self.doc.crop_rect().to_f());
+        let margin = (20.0 * self.scale).round();
+        if self.tall && v.h + 2.0 * margin > area.h {
+            let top = area.y + margin - (v.y - self.pan.y);
+            let bottom = area.bottom() - margin - v.h - (v.y - self.pan.y);
+            self.pan.y = self.pan.y.clamp(bottom.min(top), top);
+        } else {
+            self.clamp_pan();
+        }
     }
 
     fn center(&mut self) {
@@ -1312,17 +1350,20 @@ impl Editor {
         if !self.canvas_rect().to_f().contains(m) || delta == 0.0 {
             return;
         }
-        if mods.ctrl || (self.wheel_zooms && !mods.shift) {
+        // A tall document scrolls with the wheel, as anyone would expect; Ctrl still zooms.
+        let zooms = mods.ctrl || (self.wheel_zooms && !self.tall && !mods.shift);
+        if zooms {
             self.zoom_step(m, delta > 0.0);
         } else {
             let step = delta * 80.0 * self.scale;
-            if mods.shift {
+            // Shift normally means sideways, except where the plain wheel is taken by zooming.
+            if mods.shift && !self.wheel_zooms {
                 self.pan.x += step;
+                self.fitted = false;
+                self.clamp_pan();
             } else {
-                self.pan.y += step;
+                self.scroll_view(step);
             }
-            self.fitted = false;
-            self.clamp_pan();
         }
         if self.ruler_axis.is_some() {
             self.update_ruler();
@@ -1377,6 +1418,15 @@ impl Editor {
                 }
             }
             Key::Left | Key::Right | Key::Up | Key::Down => self.arrow_key(key, mods),
+            Key::PageDown | Key::PageUp => {
+                let page = self.canvas_rect().h as f32 * 0.85;
+                self.scroll_view(if key == Key::PageDown { -page } else { page });
+            }
+            Key::Home | Key::End => {
+                // Far enough to hit the stop at either end.
+                let all = self.view_rect(self.doc.crop_rect().to_f()).h + self.canvas_rect().h as f32;
+                self.scroll_view(if key == Key::End { -all } else { all });
+            }
             Key::Char(c @ '1'..='3') => self.set_width(c as usize - '1' as usize),
             Key::Char(c) => {
                 if let Some(t) = Tool::from_key(c) {

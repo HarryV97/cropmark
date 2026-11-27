@@ -14,6 +14,7 @@ pub struct Hotkeys {
     pub repeat_area: String,
     pub delayed_fullscreen: String,
     pub ocr: String,
+    pub scroll: String,
 }
 
 impl Default for Hotkeys {
@@ -25,6 +26,7 @@ impl Default for Hotkeys {
             repeat_area: "Ctrl+Shift+4".into(),
             delayed_fullscreen: "Ctrl+Shift+5".into(),
             ocr: "Ctrl+Shift+6".into(),
+            scroll: "Ctrl+Shift+7".into(),
         }
     }
 }
@@ -38,11 +40,19 @@ pub enum HotkeyId {
     Repeat,
     Delayed,
     Ocr,
+    Scroll,
 }
 
 impl HotkeyId {
-    pub const ALL: [HotkeyId; 6] =
-        [HotkeyId::Area, HotkeyId::Fullscreen, HotkeyId::Window, HotkeyId::Repeat, HotkeyId::Delayed, HotkeyId::Ocr];
+    pub const ALL: [HotkeyId; 7] = [
+        HotkeyId::Area,
+        HotkeyId::Fullscreen,
+        HotkeyId::Window,
+        HotkeyId::Scroll,
+        HotkeyId::Repeat,
+        HotkeyId::Delayed,
+        HotkeyId::Ocr,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -52,6 +62,7 @@ impl HotkeyId {
             HotkeyId::Repeat => "Repeat last area",
             HotkeyId::Delayed => "Capture screen after a delay",
             HotkeyId::Ocr => "Copy text from screen (OCR)",
+            HotkeyId::Scroll => "Scrolling capture",
         }
     }
 }
@@ -65,6 +76,7 @@ impl Hotkeys {
             HotkeyId::Repeat => &self.repeat_area,
             HotkeyId::Delayed => &self.delayed_fullscreen,
             HotkeyId::Ocr => &self.ocr,
+            HotkeyId::Scroll => &self.scroll,
         }
     }
 
@@ -76,6 +88,7 @@ impl Hotkeys {
             HotkeyId::Repeat => &mut self.repeat_area,
             HotkeyId::Delayed => &mut self.delayed_fullscreen,
             HotkeyId::Ocr => &mut self.ocr,
+            HotkeyId::Scroll => &mut self.scroll,
         } = value;
     }
 }
@@ -129,6 +142,8 @@ pub struct Settings {
     pub delay_seconds: u32,
     /// Keep the line breaks of recognised text. When off, lines are joined with spaces.
     pub ocr_keep_line_breaks: bool,
+    /// Tallest picture a scrolling capture may produce, in pixels.
+    pub scroll_max_height: u32,
     /// Look for a newer build at startup and once a day.
     pub check_updates: bool,
     /// Where to look for `version.json`. Empty means the project's own release page.
@@ -149,6 +164,7 @@ impl Default for Settings {
             wheel_zooms: true,
             delay_seconds: 3,
             ocr_keep_line_breaks: true,
+            scroll_max_height: 20_000,
             check_updates: true,
             update_url: String::new(),
         }
@@ -174,6 +190,7 @@ impl Settings {
         settings.save_folder.clear();
         settings.save_folders.retain(|f| !f.trim().is_empty());
         settings.delay_seconds = settings.delay_seconds.clamp(1, 60);
+        settings.scroll_max_height = settings.scroll_max_height.clamp(2_000, 60_000);
         settings.version = SETTINGS_VERSION;
         (settings, upgraded)
     }

@@ -395,3 +395,81 @@ fn ruler_scan_stops_at_colour_edges() {
     let (a, b) = scan_extent(&img, img.rect(), 5, 20, true).unwrap();
     assert_eq!((a.x, b.x), (0.0, 40.0));
 }
+
+/// A picture shaped like a scrolling capture: 400 wide, 6000 tall, with a marker row every 100.
+fn tall_editor() -> Option<Editor> {
+    let fonts = Rc::new(Fonts::load_system()?);
+    let mut img = Image::filled(400, 6000, Rgba::WHITE);
+    for y in (0..6000usize).step_by(100) {
+        for x in 0..400usize {
+            let i = (y * 400 + x) * 4;
+            img.data[i..i + 4].copy_from_slice(&[0, 0, (y / 100) as u8, 255]);
+        }
+    }
+    let mut ed = Editor::new(img, fonts, 1.0);
+    ed.resize(W, H, 1.0);
+    Some(ed)
+}
+
+#[test]
+fn a_long_capture_opens_readable_at_the_top_instead_of_as_a_sliver() {
+    let Some(mut ed) = tall_editor() else { return };
+    assert!(ed.is_document_view());
+    assert_eq!(ed.zoom(), 1.0, "fitted to its width, not squeezed to fit its height");
+    // The very first row of the picture is on screen: draw on it and check where it landed.
+    ed.set_tool(Tool::Counter);
+    let (x, y) = (W as f32 / 2.0, 46.0 + 20.0 + 5.0);
+    ed.handle(Event::MouseDown { button: Button::Left, x, y }, Mods::NONE);
+    ed.handle(Event::MouseUp { button: Button::Left, x, y }, Mods::NONE);
+    match ed.doc.items[0].shape {
+        Shape::Counter { c, .. } => assert!(c.y < 12.0, "expected near the top of the picture, got {c:?}"),
+        _ => panic!("expected a counter"),
+    }
+}
+
+#[test]
+fn the_wheel_and_paging_keys_scroll_a_long_capture_and_stop_at_its_ends() {
+    let Some(mut ed) = tall_editor() else { return };
+    let centre = (W as f32 / 2.0, H as f32 / 2.0);
+    let row_at_centre = |ed: &mut Editor| -> f32 {
+        ed.set_tool(Tool::Counter);
+        ed.handle(Event::MouseDown { button: Button::Left, x: centre.0, y: centre.1 }, Mods::NONE);
+        ed.handle(Event::MouseUp { button: Button::Left, x: centre.0, y: centre.1 }, Mods::NONE);
+        let y = match ed.doc.items.last().unwrap().shape {
+            Shape::Counter { c, .. } => c.y,
+            _ => panic!("expected a counter"),
+        };
+        ed.undo();
+        y
+    };
+    let start = row_at_centre(&mut ed);
+
+    ed.handle(Event::Wheel { delta: -3.0, x: centre.0, y: centre.1 }, Mods::NONE);
+    assert_eq!(ed.zoom(), 1.0, "the wheel scrolls here rather than zooming");
+    let after_wheel = row_at_centre(&mut ed);
+    assert!((after_wheel - start - 240.0).abs() < 1.0, "three notches down should move 240 px, moved {}", after_wheel - start);
+
+    key(&mut ed, Key::PageDown, Mods::NONE);
+    assert!(row_at_centre(&mut ed) > after_wheel + 300.0);
+
+    key(&mut ed, Key::End, Mods::NONE);
+    let at_end = row_at_centre(&mut ed);
+    assert!(at_end > 5600.0 && at_end < 6000.0, "End shows the bottom, centre row {at_end}");
+    key(&mut ed, Key::PageDown, Mods::NONE);
+    assert_eq!(row_at_centre(&mut ed), at_end, "there is nothing past the end");
+
+    key(&mut ed, Key::Home, Mods::NONE);
+    assert_eq!(row_at_centre(&mut ed), start);
+
+    // Ctrl+wheel still zooms.
+    ed.handle(Event::Wheel { delta: 1.0, x: centre.0, y: centre.1 }, Mods::CTRL);
+    assert_eq!(ed.zoom(), 1.5);
+}
+
+#[test]
+fn an_ordinary_capture_still_zooms_with_the_wheel() {
+    let Some((mut ed, o)) = editor() else { return };
+    assert!(!ed.is_document_view());
+    ed.handle(Event::Wheel { delta: 1.0, x: o.x + 100.0, y: o.y + 100.0 }, Mods::NONE);
+    assert_eq!(ed.zoom(), 1.5);
+}

@@ -38,6 +38,8 @@ pub enum Key {
     Down,
     Home,
     End,
+    PageUp,
+    PageDown,
     Plus,
     Minus,
     Other,

@@ -1,10 +1,10 @@
 //! The full-desktop window that hosts the area-selection overlay.
 
 use super::util::{drop_state, key_from_vk, lparam_xy, mods, set_state, state, wide, Surface};
-use super::{app, capture, finish_capture, notify, start_ocr};
+use super::{app, capture, finish_capture, notify, scroll_win, start_ocr};
 use cropmark::geom::RectI;
 use cropmark::input::{Button, Event, Key, Mods};
-use cropmark::overlay::{Overlay, OverlayAction};
+use cropmark::overlay::{Overlay, OverlayAction, Purpose};
 use std::cell::RefCell;
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
@@ -22,6 +22,8 @@ pub enum Mode {
     Window,
     /// Drag over text to recognise and copy it.
     Text,
+    /// Drag over the part of a window that scrolls, for a scrolling capture.
+    Scroll,
 }
 
 struct OverlayState {
@@ -65,7 +67,8 @@ pub unsafe fn start(mode: Mode) {
         Mode::Window => {
             ov.handle(Event::KeyDown(Key::Space), Mods::NONE);
         }
-        Mode::Text => ov.set_text_mode(true),
+        Mode::Text => ov.set_purpose(Purpose::Text),
+        Mode::Scroll => ov.set_purpose(Purpose::Scroll),
         Mode::Area => {}
     }
     // Paint before the window exists so it appears fully drawn, with no flash.
@@ -140,6 +143,7 @@ unsafe fn finish(hwnd: HWND, cell: &RefCell<OverlayState>, action: OverlayAction
             DestroyWindow(hwnd);
             match picked {
                 Some((img, _, Mode::Text)) => start_ocr(img),
+                Some((_, screen_rect, Mode::Scroll)) => scroll_win::start(screen_rect),
                 Some((img, screen_rect, _)) => finish_capture(img, screen_rect, true),
                 None => {}
             }
