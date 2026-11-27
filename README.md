@@ -12,14 +12,22 @@ out of the way.
 
 "Glint" is a working name. It is set in `Cargo.toml`, `src/win/mod.rs` (`APP_NAME`) and `assets/`.
 
+## Download
+
+The newest build is on the repository's **Releases** page, under *Latest build*: one file,
+`glint.exe`. It is rebuilt automatically from every push to `main`.
+
+The executable is not code-signed, so the first time you run it Windows shows "Windows protected
+your PC". Choose *More info*, then *Run anyway*.
+
 ## Status
 
 Version 0.1. The capture → annotate → copy/save loop works end to end.
 
-How it has been verified so far: the unit and behaviour tests pass, and the Windows executable
-has been driven with real mouse and keyboard input under Wine (hotkeys, area capture, editing,
-save, clipboard, pin, tray menu). **It has not yet been run on a real Windows machine**, so
-anything Wine cannot reproduce is unverified: capture speed, mixed-DPI multi-monitor setups, HDR
+How it has been verified so far: the unit and behaviour tests pass on Linux and on a Windows
+runner, and the Windows executable has been driven with real mouse and keyboard input under Wine
+(hotkeys, area capture, editing, save, clipboard, pin, tray menu). **The interface has not yet
+been used on a real Windows desktop**, so anything Wine cannot reproduce is unverified: capture speed, mixed-DPI multi-monitor setups, HDR
 displays, and how the hotkeys coexist with other software.
 
 ## Using it
@@ -151,6 +159,14 @@ The code is split so that nearly everything can be tested without Windows.
 cargo test                        # unit tests and editor behaviour tests
 cargo run --example frames        # render scripted UI frames to out/*.png (optional arg: scale)
 cargo run --example make_icon     # regenerate assets/glint.ico
+```
+
+Every push to `main` is tested and built on a Windows runner (`.github/workflows/build.yml`).
+Besides publishing the release, each run force-pushes its logs and the built executable to the
+`ci-output` branch, so a failed build can be diagnosed with git access alone:
+
+```
+git fetch origin ci-output && git show FETCH_HEAD:status.txt
 ```
 
 To run the Windows build under Wine, build `tools/wine-shim` first (Wine 8 lacks a DLL that
