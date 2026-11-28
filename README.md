@@ -6,7 +6,7 @@ Cropmark lives in the system tray. A hotkey freezes the screen, you drag out a r
 in an editor where you can annotate, measure and inspect pixels. Every capture is saved
 automatically, and `Esc` copies the result and gets out of the way.
 
-- One native executable of about 1.4 MB, no installer and no runtime to install.
+- One native executable of about 1.5 MB, with an optional built-in install and no runtime needed.
 - No GPU, no web view: everything is drawn in software into plain Win32 windows.
 - Per-monitor DPI aware.
 
