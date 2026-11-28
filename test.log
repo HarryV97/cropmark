@@ -1,0 +1,139 @@
+   Compiling cropmark v0.5.0 (D:\a\cropmark\cropmark)
+    Finished `test` profile [optimized + debuginfo] target(s) in 39.39s
+     Running unittests src\lib.rs (target\debug\build\cropmark/d2ba74f5e9b8278a\out\cropmark-d2ba74f5e9b8278a.exe)
+
+running 61 tests
+test color::tests::contrast_extremes ... ok
+test doc::tests::dragging_a_corner_past_its_opposite_keeps_the_rect_normalised ... ok
+test color::tests::hex_formatting ... ok
+test doc::tests::edge_handles_move_one_axis ... ok
+test doc::tests::measure_label_formats ... ok
+test doc::tests::rect_hit_is_border_only ... ok
+test encode::tests::png_round_trip_keeps_alpha ... ok
+test encode::tests::png_round_trip_opaque ... ok
+test geom::tests::inclusive_corners_cover_both_pixels ... ok
+test geom::tests::intersect_of_disjoint_rects_is_empty ... ok
+test geom::tests::rect_from_points_is_normalised ... ok
+test doc::tests::export_applies_crop ... ok
+test geom::tests::segment_distance ... ok
+test image::tests::blit_scaled_identity_copies_pixels ... ok
+test image::tests::blit_scaled_zoom_in_repeats_pixels ... ok
+test image::tests::blit_scaled_zoom_out_averages ... ok
+test image::tests::blur_of_flat_colour_is_unchanged ... ok
+test image::tests::blur_only_touches_its_rect ... ok
+test image::tests::crop_clips_to_bounds ... ok
+test image::tests::pixelate_makes_uniform_blocks ... ok
+test image::tests::rgba_round_trip_swaps_channels ... ok
+test image::tests::upscale_doubles_size_and_blends_between_pixels ... ok
+test doc::tests::spotlight_darkens_outside_only ... ok
+test doc::tests::flatten_leaves_base_untouched_and_draws_items ... ok
+test overlay::tests::drag_selects_normalised_rect ... ok
+test overlay::tests::enter_without_selection_takes_the_monitor ... ok
+test overlay::tests::shift_makes_a_square ... ok
+test settings::tests::a_choice_made_in_version_2_is_respected ... ok
+test settings::tests::hotkey_names_round_trip_through_the_parser ... ok
+test settings::tests::keys_that_would_hijack_typing_are_refused ... ok
+test settings::tests::parses_common_hotkeys ... ok
+test settings::tests::partial_settings_file_keeps_defaults ... ok
+test settings::tests::rejects_empty_and_garbage ... ok
+test settings::tests::settings_round_trip ... ok
+test settings::tests::unreadable_files_fall_back_to_defaults ... ok
+test settings::tests::version_1_files_are_upgraded ... ok
+test sha256::tests::every_length_around_the_block_boundaries_is_handled ... ok
+test sha256::tests::matches_the_published_test_vectors ... ok
+test stitch::tests::a_blank_page_gives_no_false_match ... ok
+test overlay::tests::incremental_render_matches_full_render ... ok
+test stitch::tests::a_blinking_caret_does_not_break_the_match ... ok
+test stitch::tests::a_frame_that_did_not_move_adds_nothing ... ok
+test stitch::tests::a_hint_resolves_repeating_content ... ok
+test stitch::tests::a_single_frame_is_returned_untouched ... ok
+test stitch::tests::a_scrollbar_inside_the_frame_is_trimmed_off ... ok
+test stitch::tests::content_that_reaches_the_right_edge_is_not_trimmed ... ok
+test stitch::tests::fixed_header_and_footer_are_kept_once ... ok
+test stitch::tests::plain_scrolling_reproduces_the_page ... ok
+test stitch::tests::the_height_limit_is_respected ... ok
+test stitch::tests::uneven_steps_are_measured_not_assumed ... ok
+test textfield::tests::an_arrow_key_keeps_the_suggestion_and_lets_it_be_extended ... ok
+test textfield::tests::backspace_on_a_selected_suggestion_clears_it ... ok
+test textfield::tests::editing_keys_work_mid_text_and_on_multibyte_characters ... ok
+test textfield::tests::file_names_are_made_safe_for_windows ... ok
+test textfield::tests::typing_into_a_fresh_field_replaces_the_suggestion ... ok
+test update::tests::higher_versions_are_newer_and_lower_ones_are_not ... ok
+test update::tests::manifests_are_parsed_and_untrusted_links_dropped ... ok
+test update::tests::the_same_version_is_newer_only_with_a_higher_build ... ok
+test stitch::tests::unrelated_content_is_reported_as_lost_and_keeps_what_it_had ... ok
+test overlay::tests::space_switches_to_window_picking ... ok
+test overlay::tests::stray_click_does_not_select ... ok
+
+test result: ok. 61 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.45s
+
+     Running unittests src\main.rs (target\debug\build\cropmark/dec7d2899722f397\out\cropmark-dec7d2899722f397.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\editor.rs (target\debug\build\cropmark/183a51bbb33e6039\out\editor-183a51bbb33e6039.exe)
+
+running 26 tests
+test a_save_writes_the_whole_picture_even_with_a_marquee ... ok
+test a_long_capture_opens_readable_at_the_top_instead_of_as_a_sliver ... ok
+test a_click_without_a_drag_draws_nothing_and_leaves_no_undo_step ... ok
+test a_name_windows_would_reject_is_cleaned_and_an_empty_one_keeps_the_old_name ... ok
+test a_second_escape_at_the_save_question_leaves_without_saving ... ok
+test abandoning_empty_text_leaves_nothing_behind ... ok
+test an_ordinary_capture_still_zooms_with_the_wheel ... ok
+test closing_an_edited_picture_offers_to_save_it_under_a_name ... ok
+test annotations_appear_in_the_exported_image ... ok
+test copy_with_a_marquee_copies_only_that_region ... ok
+test counters_number_themselves ... ok
+test drawing_adds_an_item_and_undo_redo_round_trips ... ok
+test each_tool_remembers_its_own_colour ... ok
+test escape_can_be_set_to_close_without_copying ... ok
+test escape_on_an_untouched_capture_copies_and_closes ... ok
+test ruler_scan_stops_at_colour_edges ... ok
+test marquee_then_enter_crops_and_undo_restores ... ok
+test keep_editing_dismisses_the_question_and_changes_nothing ... ok
+test ocr_uses_the_marquee_when_there_is_one ... ok
+test shift_constrains_lines_to_45_degrees ... ok
+test text_tool_types_edits_and_commits ... ok
+test saving_first_means_closing_asks_nothing ... ok
+test the_selected_shape_can_be_moved_resized_and_deleted ... ok
+test the_close_behaviour_can_be_always_save_or_never_ask ... ok
+test the_wheel_and_paging_keys_scroll_a_long_capture_and_stop_at_its_ends ... ok
+test wheel_zooms_about_the_cursor ... ok
+
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.96s
+
+     Running tests\ocr_windows.rs (target\debug\build\cropmark/f3ce1dbeec50c405\out\ocr_windows-f3ce1dbeec50c405.exe)
+
+running 2 tests
+test a_blank_image_yields_no_text ... ok
+OCR result: "Quarterly revenue grew 18 percent\r\nInvoice number 4539 1488"
+test recognises_text_rendered_at_screen_size ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.32s
+
+     Running tests\settings_ui.rs (target\debug\build\cropmark/00792a63a3eac67e\out\settings_ui-00792a63a3eac67e.exe)
+
+running 11 tests
+test escape_closes_the_window_unless_a_shortcut_is_being_recorded ... ok
+test a_shortcut_is_recorded_from_the_next_key_press ... ok
+test check_now_asks_the_shell_to_look_for_an_update ... ok
+test an_available_update_can_be_installed_from_the_about_page ... ok
+test folders_can_be_added_once_and_removed ... ok
+test recording_can_be_cancelled_or_used_to_clear ... ok
+test start_with_windows_is_requested_not_assumed ... ok
+test taking_a_combination_frees_the_shortcut_that_had_it ... ok
+test the_close_behaviour_is_a_three_way_choice ... ok
+test the_about_page_offers_install_or_uninstall_to_match_the_state ... ok
+test toggles_flip_their_setting_and_report_a_change ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.41s
+
+   Doc-tests cropmark
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
