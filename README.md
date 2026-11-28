@@ -22,10 +22,27 @@ automatically from every push to `main`.
 The executable is not code-signed, so the first time you run it Windows shows "Windows protected
 your PC". Choose *More info*, then *Run anyway*.
 
+### Installing
+
+`cropmark.exe` runs from wherever you saved it. To make it behave like an installed program,
+choose **Install Cropmark…** from its tray menu (or Settings → About → Install). That:
+
+- copies the program to `%LOCALAPPDATA%\Programs\Cropmark`,
+- starts it with Windows,
+- adds it to the Start menu, and
+- lists it under Windows Settings → Apps, with a working Uninstall.
+
+It needs no administrator rights and writes nothing outside your user profile. Afterwards the
+file you downloaded can be deleted. Uninstalling (from Windows Settings → Apps, or Settings →
+About → Uninstall) removes all of the above and leaves your settings and screenshots alone.
+
+Without installing, "Start with Windows" in Settings → General does just that one thing for the
+copy you are running.
+
 ## Status
 
-Version 0.4. Capture (including scrolling capture), annotate, save, copy, text recognition and
-settings all work.
+Version 0.5. Capture (including scrolling capture), annotate, save, copy, text recognition,
+settings, installing and self-updating all work.
 
 How it has been verified: the unit and behaviour tests pass on Linux and on a Windows runner
 (including text recognition against the real Windows recogniser), and the Windows executable has
@@ -166,12 +183,14 @@ Settings are stored in `%APPDATA%\Cropmark\settings.json`.
 ### Updates
 
 Cropmark looks for a newer build shortly after it starts and once a day after that. When there is
-one it shows a notification and adds a *Download update* item to the tray menu, which opens the
-download page. It never downloads or installs anything by itself. Settings → About has the switch
-and a *Check now* button.
+one it shows a notification and adds an *Install update* item to the tray menu. Choosing it
+downloads the new program file, checks it against the published SHA-256 checksum, swaps it in
+and restarts Cropmark. Nothing is downloaded or installed until you choose that. Settings → About
+has the switch, a *Check now* button and the same *Install update* button.
 
 The check downloads a small `version.json` published with each release. By default that is this
-repository's latest release. `update_url` in `settings.json` can point the check at a copy hosted elsewhere.
+repository's latest release. `update_url` in `settings.json` can point the check at a copy hosted
+elsewhere; that copy must then name the program file (`exe`) and its checksum (`sha256`).
 
 ### Command line
 
@@ -179,6 +198,7 @@ A second launch forwards its arguments to the running instance:
 
 ```
 cropmark area | screen | window | active-window | scroll | repeat | delay | ocr | settings | open <file.png> | quit
+cropmark install | uninstall
 ```
 
 ## Building
@@ -240,7 +260,7 @@ Roughly in the order they are planned:
 
 1. QR codes.
 2. Opening JPEG and other formats, opening from the clipboard, saving JPEG.
-3. A file-name template, and installing an update from inside the app.
+3. A file-name template.
 4. Backdrop (padding, gradient, rounded corners, shadow) and image overlay.
 5. More annotation styles: filled shapes, curved arrows, text backgrounds, custom colours,
    text-only blur.

@@ -8,6 +8,7 @@
 mod capture;
 mod clipboard;
 mod editor_win;
+mod install;
 mod overlay_win;
 mod pin;
 mod saver;
@@ -22,6 +23,7 @@ use cropmark::font::Fonts;
 use cropmark::geom::RectI;
 use cropmark::image::Image;
 use cropmark::settings::{parse_hotkey, HotkeyId, Hotkeys, Settings};
+use cropmark::sha256::sha256_hex;
 use cropmark::update::{describe, is_newer, parse_manifest, UpdateInfo, UpdateStatus};
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -29,7 +31,9 @@ use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use std::rc::Rc;
 use util::{copy_wide, wide, Surface};
-use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows_sys::Win32::Foundation::{
+    CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM,
+};
 use windows_sys::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject};
 use windows_sys::Win32::System::Com::Urlmon::URLDownloadToFileW;
 use windows_sys::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED};
@@ -64,16 +68,21 @@ const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 /// Where the update check looks unless the settings file names another address.
 const DEFAULT_UPDATE_URL: &str = "https://github.com/HarryV97/cropmark/releases/latest/download/version.json";
 const RELEASES_PAGE: &str = "https://github.com/HarryV97/cropmark/releases/latest";
+/// Where the program file of the newest build is published.
+const DEFAULT_EXE_URL: &str = "https://github.com/HarryV97/cropmark/releases/latest/download/cropmark.exe";
 
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_RUN_QUEUE: u32 = WM_APP + 2;
 const WM_SAVE_DONE: u32 = WM_APP + 3;
 const WM_OCR_DONE: u32 = WM_APP + 4;
 const WM_UPDATE_DONE: u32 = WM_APP + 5;
+const WM_UPDATE_READY: u32 = WM_APP + 6;
 
 const TIMER_DELAY: usize = 1;
 const TIMER_UPDATE_SOON: usize = 2;
 const TIMER_UPDATE_DAILY: usize = 3;
+const TIMER_CLEANUP: usize = 4;
+const TIMER_HINT: usize = 5;
 const FIRST_UPDATE_CHECK_MS: u32 = 20_000;
 const DAY_MS: u32 = 24 * 60 * 60 * 1000;
 
@@ -91,6 +100,7 @@ const M_OPEN: usize = 10;
 const M_FOLDER: usize = 20;
 const M_SETTINGS: usize = 21;
 const M_UPDATE: usize = 30;
+const M_INSTALL: usize = 31;
 const M_QUIT: usize = 99;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,6 +127,10 @@ enum Queued {
     Cmd(Cmd),
     Open(String),
     Settings,
+    Install,
+    Uninstall,
+    /// Something to tell the user once the app is up (after installing or updating itself).
+    Note(String),
     Quit,
 }
 
@@ -136,6 +150,11 @@ pub struct App {
     pub hotkey_errors: Vec<(HotkeyId, String)>,
     /// Version and build already announced, so the daily check does not nag about the same one.
     update_announced: Option<(String, u64)>,
+    /// The update being downloaded, so it can be offered again if that fails.
+    pending_update: Option<UpdateInfo>,
+    /// Program to start (with arguments) as this one exits: the installed copy after an
+    /// install, or the new version after an update.
+    relaunch: Option<(PathBuf, Vec<String>)>,
     /// Paths handed to the saver during this run. A queued file does not exist on disk yet, so
     /// name planning has to remember it or two captures in the same second would collide.
     reserved: HashSet<PathBuf>,
@@ -193,10 +212,10 @@ fn load_settings() -> Settings {
     }
 }
 
-/// If the app is still running under its previous name, ask it to quit and wait for it to go.
+/// Ask a running copy (found by its main window class) to quit, and wait for it to go.
 /// Two copies would otherwise fight over the same global shortcuts.
-unsafe fn retire_previous_app() {
-    let class = wide(OLD_MAIN_CLASS);
+unsafe fn ask_to_quit(main_class: &str) {
+    let class = wide(main_class);
     let hwnd = FindWindowW(class.as_ptr(), null());
     if hwnd.is_null() {
         return;
@@ -210,6 +229,30 @@ unsafe fn retire_previous_app() {
         }
         Sleep(100);
     }
+    // The window goes first; give the process a moment to finish exiting and release its lock.
+    Sleep(150);
+}
+
+/// The main window's title carries the version, so that a newer copy started later can tell
+/// it is looking at an older one.
+fn instance_title() -> String {
+    format!("{APP_NAME}|{}|{}", cropmark::VERSION, cropmark::build_number())
+}
+
+/// True if the copy that is already running is older than this one. Copies from before 0.5
+/// do not say what they are, which makes them older by definition.
+unsafe fn running_copy_is_older() -> bool {
+    let hwnd = FindWindowW(wide(MAIN_CLASS).as_ptr(), null());
+    if hwnd.is_null() {
+        return false;
+    }
+    let mut buf = [0u16; 128];
+    let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32).max(0) as usize;
+    let title = String::from_utf16_lossy(&buf[..len]);
+    let mut parts = title.split('|').skip(1);
+    let (Some(version), Some(build)) = (parts.next(), parts.next().and_then(|b| b.parse::<u64>().ok())) else { return true };
+    let me = UpdateInfo { version: cropmark::VERSION.to_string(), build: cropmark::build_number(), ..Default::default() };
+    is_newer(version, build, &me)
 }
 
 /// "Start with Windows" set up under the previous name would launch the old file: point it here.
@@ -466,9 +509,10 @@ unsafe fn show_tray_menu(main: HWND) {
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
     };
     if let UpdateStatus::Available(info) = &update {
-        add(M_UPDATE, &format!("Download update {}…", describe(&info.version, info.build)), "");
+        add(M_UPDATE, &format!("Install update {}…", describe(&info.version, info.build)), "");
         sep();
     }
+    let installed = install::is_installed();
     add(M_AREA, "Capture area", &hk.area);
     add(M_SCREEN, "Capture screen", &hk.fullscreen);
     add(M_WINDOW, "Capture window…", &hk.window);
@@ -481,6 +525,9 @@ unsafe fn show_tray_menu(main: HWND) {
     add(M_FOLDER, "Open screenshots folder", "");
     sep();
     add(M_SETTINGS, "Settings…", "");
+    if !installed {
+        add(M_INSTALL, "Install Cropmark…", "");
+    }
     sep();
     add(M_QUIT, "Quit", "");
 
@@ -512,7 +559,8 @@ unsafe fn show_tray_menu(main: HWND) {
         }
         M_FOLDER => open_folder(&save_dirs()[0].to_string_lossy()),
         M_SETTINGS => settings_win::open(),
-        M_UPDATE => open_update_page(),
+        M_UPDATE => install_update(),
+        M_INSTALL => do_install(),
         M_QUIT => {
             DestroyWindow(main);
         }
@@ -572,18 +620,28 @@ pub fn autostart_enabled() -> bool {
     }
 }
 
-pub fn set_autostart(on: bool) {
+/// Start `exe` with Windows, or stop starting anything if `None`.
+pub fn set_autostart_to(exe: Option<&Path>) {
     unsafe {
         let Some(key) = open_run_key(KEY_SET_VALUE) else { return };
-        if on {
-            if let Ok(exe) = std::env::current_exe() {
+        match exe {
+            Some(exe) => {
                 let value = wide(&format!("\"{}\"", exe.display()));
                 RegSetValueExW(key, wide(APP_NAME).as_ptr(), 0, REG_SZ, value.as_ptr() as *const u8, (value.len() * 2) as u32);
             }
-        } else {
-            RegDeleteValueW(key, wide(APP_NAME).as_ptr());
+            None => {
+                RegDeleteValueW(key, wide(APP_NAME).as_ptr());
+            }
         }
         RegCloseKey(key);
+    }
+}
+
+pub fn set_autostart(on: bool) {
+    match (on, std::env::current_exe()) {
+        (true, Ok(exe)) => set_autostart_to(Some(&exe)),
+        (true, Err(_)) => {}
+        (false, _) => set_autostart_to(None),
     }
 }
 
@@ -696,28 +754,48 @@ unsafe fn ocr_done(main: HWND, result: Result<String, String>) {
 
 // ---- updates ------------------------------------------------------------------------------
 
-fn fetch_manifest(url: &str) -> Result<UpdateInfo, String> {
+/// Download `url` to `dest`. Only secure web addresses are accepted, plus this machine itself,
+/// which is how the update path is tested.
+fn download(url: &str, dest: &Path) -> Result<(), String> {
     let local = url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost");
     if !url.starts_with("https://") && !local {
         return Err("the update address must start with https://".into());
     }
-    let tmp = std::env::temp_dir().join(format!("cropmark-update-{}.json", std::process::id()));
     // A changing query string keeps Windows from answering out of its download cache.
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let full = format!("{url}{}t={stamp}", if url.contains('?') { '&' } else { '?' });
     let hr = unsafe {
         CoInitializeEx(null(), COINIT_MULTITHREADED as u32);
-        let hr = URLDownloadToFileW(null_mut(), wide(&full).as_ptr(), wide(&tmp.to_string_lossy()).as_ptr(), 0, null_mut());
+        let hr = URLDownloadToFileW(null_mut(), wide(&full).as_ptr(), wide(&dest.to_string_lossy()).as_ptr(), 0, null_mut());
         CoUninitialize();
         hr
     };
     if hr != 0 {
+        let _ = std::fs::remove_file(dest);
         return Err("the update address could not be reached".into());
     }
+    Ok(())
+}
+
+fn fetch_manifest(url: &str) -> Result<UpdateInfo, String> {
+    let tmp = std::env::temp_dir().join(format!("cropmark-update-{}.json", std::process::id()));
+    download(url, &tmp)?;
     let too_big = std::fs::metadata(&tmp).map(|m| m.len() > 64 * 1024).unwrap_or(true);
     let text = if too_big { Err(()) } else { std::fs::read_to_string(&tmp).map_err(|_| ()) };
     let _ = std::fs::remove_file(&tmp);
     parse_manifest(&text.map_err(|_| "no update information was found at the update address".to_string())?)
+}
+
+/// Download the new program file and make sure it is byte-for-byte what was published.
+fn fetch_program(url: &str, sha256: &str) -> Result<PathBuf, String> {
+    let tmp = std::env::temp_dir().join(format!("cropmark-update-{}.exe", std::process::id()));
+    download(url, &tmp)?;
+    let bytes = std::fs::read(&tmp).map_err(|e| e.to_string())?;
+    if sha256_hex(&bytes) != sha256 {
+        let _ = std::fs::remove_file(&tmp);
+        return Err("the download did not match the published version. Try again in a minute.".into());
+    }
+    Ok(tmp)
 }
 
 /// Look for a newer build on a worker thread; the result arrives as `WM_UPDATE_DONE`.
@@ -761,9 +839,113 @@ unsafe fn update_done(result: Result<UpdateInfo, String>) {
         }
     });
     if let Some(version) = announce {
-        notify("A Cropmark update is available", &format!("Version {version} is ready. Open the tray menu to download it."));
+        notify("A Cropmark update is available", &format!("Version {version} is ready. Open the tray menu to install it."));
     }
     settings_win::refresh_update();
+}
+
+/// Download the available update on a worker thread, check it, and (in `update_ready`) swap it
+/// in and restart. Only ever runs because the user asked for it.
+pub unsafe fn install_update() {
+    let info = match app(|a| a.update.clone()) {
+        UpdateStatus::Available(info) => info,
+        _ => return,
+    };
+    if info.sha256.is_empty() {
+        // No checksum was published, so a download could not be verified: leave it to the user.
+        open_update_page();
+        return;
+    }
+    let url = if info.exe.is_empty() { DEFAULT_EXE_URL.to_string() } else { info.exe.clone() };
+    let want = info.sha256.clone();
+    let main = app(|a| {
+        a.update = UpdateStatus::Installing(describe(&info.version, info.build));
+        a.pending_update = Some(info);
+        a.main as isize
+    });
+    settings_win::refresh_update();
+    std::thread::spawn(move || {
+        let ptr = Box::into_raw(Box::new(fetch_program(&url, &want)));
+        unsafe {
+            if PostMessageW(main as HWND, WM_UPDATE_READY, 0, ptr as isize) == 0 {
+                drop(Box::from_raw(ptr));
+            }
+        }
+    });
+}
+
+unsafe fn update_ready(main: HWND, result: Result<PathBuf, String>) {
+    let info = app(|a| a.pending_update.take());
+    match result.and_then(|tmp| install::swap_in(&tmp)) {
+        Ok(exe) => {
+            if app(|a| a.editor.is_null()) {
+                app(|a| a.relaunch = Some((exe, vec!["--updated".into()])));
+                DestroyWindow(main);
+            } else {
+                // Restarting now would throw away whatever is open in the editor.
+                app(|a| a.update = UpdateStatus::UpToDate);
+                settings_win::refresh_update();
+                notify("The update is installed", "It takes effect the next time Cropmark starts.");
+            }
+        }
+        Err(e) => {
+            app(|a| a.update = info.map_or(UpdateStatus::Unknown, UpdateStatus::Available));
+            settings_win::refresh_update();
+            // The reasons are written to follow "Could not check:", so they start in lower case.
+            let mut reason = e;
+            if let Some(first) = reason.get(0..1) {
+                reason = first.to_uppercase() + &reason[1..];
+            }
+            notify("The update was not installed", &reason);
+        }
+    }
+}
+
+// ---- installing ---------------------------------------------------------------------------
+
+pub fn install_state() -> cropmark::settings_ui::InstallState {
+    cropmark::settings_ui::InstallState { installed: install::is_installed(), location: install::running_from() }
+}
+
+/// Install this copy and carry on as the installed one.
+pub unsafe fn do_install() {
+    if install::is_installed() {
+        // Already in place: just make sure the shortcut and registrations are intact.
+        let _ = install::install();
+        toast_win::show("Cropmark is already installed");
+        return;
+    }
+    if !app(|a| a.editor.is_null()) {
+        toast_win::show("Close the editor first, then install");
+        return;
+    }
+    match install::install() {
+        Ok((exe, note)) => {
+            if let Some(note) = note {
+                notify("Cropmark is installed, with one exception", &note);
+            }
+            let main = app(|a| {
+                a.relaunch = Some((exe, vec!["--installed".into()]));
+                a.main
+            });
+            DestroyWindow(main);
+        }
+        Err(e) => notify("Cropmark could not be installed", &e),
+    }
+}
+
+/// Remove the installed copy after asking, then quit.
+pub unsafe fn do_uninstall(owner: HWND) {
+    let text = "Remove Cropmark from this computer?\n\nYour settings and your screenshots are kept.";
+    if MessageBoxW(owner, wide(text).as_ptr(), wide(APP_NAME).as_ptr(), MB_YESNO | MB_ICONQUESTION) != IDYES {
+        return;
+    }
+    match install::uninstall() {
+        Ok(()) => {
+            DestroyWindow(app(|a| a.main));
+        }
+        Err(e) => notify("Cropmark could not be removed completely", &e),
+    }
 }
 
 pub unsafe fn open_update_page() {
@@ -801,6 +983,11 @@ fn parse_cli(args: &[String]) -> Option<Queued> {
         "ocr" | "text" => Queued::Cmd(Cmd::Ocr),
         "scroll" | "scrolling" => Queued::Cmd(Cmd::Scroll),
         "settings" => Queued::Settings,
+        "install" => Queued::Install,
+        "uninstall" => Queued::Uninstall,
+        // Passed by the app to itself when it restarts after installing or updating.
+        "installed" => Queued::Note("Cropmark is installed and will start with Windows".into()),
+        "updated" => Queued::Note(format!("Cropmark was updated to version {}", version_text())),
         "open" => Queued::Open(args.get(1)?.clone()),
         "quit" | "exit" => Queued::Quit,
         // A bare path (e.g. from "Open with") opens that image.
@@ -832,6 +1019,12 @@ unsafe fn run_queue(main: HWND) {
             Queued::Cmd(c) => run_cmd(c),
             Queued::Open(path) => open_file(&path),
             Queued::Settings => settings_win::open(),
+            Queued::Install => do_install(),
+            Queued::Uninstall => do_uninstall(null_mut()),
+            Queued::Note(text) => {
+                install::refresh_registration();
+                toast_win::show(&text);
+            }
             Queued::Quit => {
                 DestroyWindow(main);
                 break;
@@ -920,6 +1113,10 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             update_done(*Box::from_raw(lp as *mut Result<UpdateInfo, String>));
             0
         }
+        WM_UPDATE_READY => {
+            update_ready(hwnd, *Box::from_raw(lp as *mut Result<PathBuf, String>));
+            0
+        }
         WM_TIMER => {
             match wp {
                 TIMER_DELAY => {
@@ -931,6 +1128,22 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     check_updates();
                 }
                 TIMER_UPDATE_DAILY => check_updates(),
+                TIMER_CLEANUP => {
+                    KillTimer(hwnd, TIMER_CLEANUP);
+                    install::remove_previous_version();
+                }
+                TIMER_HINT => {
+                    KillTimer(hwnd, TIMER_HINT);
+                    let settings = app(|a| {
+                        a.settings.install_hint_shown = true;
+                        a.settings.clone()
+                    });
+                    store_settings(&settings);
+                    notify(
+                        "Cropmark is running",
+                        "It lives in the tray, next to the clock. To start it with Windows and add it to the Start menu, choose Install from its menu.",
+                    );
+                }
                 _ => {}
             }
             0
@@ -971,15 +1184,27 @@ pub fn run() {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let args: Vec<String> = std::env::args().skip(1).collect();
 
-        let _mutex = CreateMutexW(null(), 0, wide(MUTEX_NAME).as_ptr());
+        let mut mutex = CreateMutexW(null(), 0, wide(MUTEX_NAME).as_ptr());
         if GetLastError() == ERROR_ALREADY_EXISTS {
-            forward_to_running_instance(&args);
-            return;
+            // Normally a second launch just passes its request to the copy already running.
+            // But if that copy is an older version, this is someone starting a newer download:
+            // the old one should make way, or they would be stuck on it.
+            let mut took_over = false;
+            if running_copy_is_older() {
+                CloseHandle(mutex);
+                ask_to_quit(MAIN_CLASS);
+                mutex = CreateMutexW(null(), 0, wide(MUTEX_NAME).as_ptr());
+                took_over = GetLastError() != ERROR_ALREADY_EXISTS;
+            }
+            if !took_over {
+                forward_to_running_instance(&args);
+                return;
+            }
         }
 
         // The file and folder dialogs are COM objects that expect a single-threaded apartment.
         CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);
-        retire_previous_app();
+        ask_to_quit(OLD_MAIN_CLASS);
         adopt_previous_autostart();
 
         let hinst = GetModuleHandleW(null());
@@ -1010,12 +1235,13 @@ pub fn run() {
         toast_win::register(hinst);
         scroll_win::register(hinst);
 
-        let main = CreateWindowExW(0, class.as_ptr(), wide(APP_NAME).as_ptr(), 0, 0, 0, 0, 0, null_mut(), null_mut(), hinst, null());
+        let main = CreateWindowExW(0, class.as_ptr(), wide(&instance_title()).as_ptr(), 0, 0, 0, 0, 0, null_mut(), null_mut(), hinst, null());
         if main.is_null() {
             return;
         }
         let hotkeys = settings.hotkeys.clone();
         let check_updates_enabled = settings.check_updates;
+        let show_install_hint = !settings.install_hint_shown && !install::is_installed() && args.is_empty();
         APP.with(|a| {
             *a.borrow_mut() = Some(App {
                 hinst,
@@ -1031,6 +1257,8 @@ pub fn run() {
                 update: UpdateStatus::Unknown,
                 hotkey_errors: Vec::new(),
                 update_announced: None,
+                pending_update: None,
+                relaunch: None,
                 reserved: HashSet::new(),
                 saver: saver::Saver::start(main, WM_SAVE_DONE),
                 queue: Vec::new(),
@@ -1045,6 +1273,13 @@ pub fn run() {
         }
         app(|a| a.hotkey_errors = failed);
         schedule_update_checks(main, check_updates_enabled, true);
+        // The file an update replaced may still be in use by the copy that is just exiting.
+        if !install::remove_previous_version() {
+            SetTimer(main, TIMER_CLEANUP, 5000, None);
+        }
+        if show_install_hint {
+            SetTimer(main, TIMER_HINT, 2500, None);
+        }
 
         if let Some(q) = parse_cli(&args) {
             app(|a| a.queue.push(q));
@@ -1055,6 +1290,16 @@ pub fn run() {
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
+        }
+
+        // Hand over to the installed copy or the new version, if that is why we are exiting.
+        // The single-instance lock goes first, or the newcomer would think we are still here.
+        let relaunch = APP.with(|a| a.borrow_mut().as_mut().and_then(|a| a.relaunch.take()));
+        if !mutex.is_null() {
+            CloseHandle(mutex);
+        }
+        if let Some((exe, args)) = relaunch {
+            let _ = std::process::Command::new(exe).args(args).spawn();
         }
     }
 }

@@ -148,6 +148,8 @@ pub struct Settings {
     pub check_updates: bool,
     /// Where to look for `version.json`. Empty means the project's own release page.
     pub update_url: String,
+    /// The one-time "you can install me" notice has been shown.
+    pub install_hint_shown: bool,
 }
 
 impl Default for Settings {
@@ -167,6 +169,7 @@ impl Default for Settings {
             scroll_max_height: 20_000,
             check_updates: true,
             update_url: String::new(),
+            install_hint_shown: false,
         }
     }
 }

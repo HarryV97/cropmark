@@ -49,8 +49,11 @@ jobs:
         run: |
           VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
-          printf '{"version":"%s","build":%s,"page":"%s/%s/releases/latest","notes":""}\n' \
-            "$VERSION" "$GITHUB_RUN_NUMBER" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" > version.json
+          SHA=$(sha256sum target/release/cropmark.exe | cut -d' ' -f1)
+          REPO="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          # The checksum lets an installed copy verify the program file before swapping it in.
+          printf '{"version":"%s","build":%s,"page":"%s/releases/latest","exe":"%s/releases/latest/download/cropmark.exe","sha256":"%s","notes":""}\n' \
+            "$VERSION" "$GITHUB_RUN_NUMBER" "$REPO" "$REPO" "$SHA" > version.json
           cat version.json
 
       # A fixed place to download the newest build: the "latest" release on the repo.

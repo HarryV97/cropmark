@@ -1,7 +1,8 @@
 //! Update checking: the manifest format and the "is this newer?" decision.
 //!
-//! The app only ever *tells* the user about a newer build and opens the download page. It does
-//! not download or replace itself.
+//! Checking is automatic; installing never is. The app tells the user about a newer build and,
+//! when they ask for it, downloads that build, checks it against the published checksum and
+//! swaps it in.
 
 use serde::Deserialize;
 use std::cmp::Ordering;
@@ -15,6 +16,11 @@ pub struct UpdateInfo {
     pub build: u64,
     /// Page to open for downloading. Only `https://` addresses are honoured.
     pub page: String,
+    /// Direct address of the new executable. Empty means the project's standard location.
+    pub exe: String,
+    /// SHA-256 of that executable, in hexadecimal. Without it the app will not install the
+    /// update itself, because it could not tell a complete download from a damaged one.
+    pub sha256: String,
     pub notes: String,
 }
 
@@ -25,6 +31,8 @@ pub enum UpdateStatus {
     Checking,
     UpToDate,
     Available(UpdateInfo),
+    /// Downloading and installing the named version.
+    Installing(String),
     Failed(String),
 }
 
@@ -34,8 +42,18 @@ pub fn parse_manifest(json: &str) -> Result<UpdateInfo, String> {
         return Err("the update information has no version".into());
     }
     // The page is handed to the shell to open, so refuse anything that is not a plain web address.
-    if !info.page.starts_with("https://") || info.page.chars().any(|c| c.is_whitespace() || c.is_control()) {
+    let web_address = |s: &str| s.starts_with("https://") && !s.chars().any(|c| c.is_whitespace() || c.is_control());
+    if !web_address(&info.page) {
         info.page.clear();
+    }
+    // The executable may also come from this machine, which is how the update path is tested.
+    let local = info.exe.starts_with("http://127.0.0.1") || info.exe.starts_with("http://localhost");
+    if !web_address(&info.exe) && !local {
+        info.exe.clear();
+    }
+    info.sha256 = info.sha256.trim().to_ascii_lowercase();
+    if info.sha256.len() != 64 || !info.sha256.chars().all(|c| c.is_ascii_hexdigit()) {
+        info.sha256.clear();
     }
     info.notes.truncate(300);
     Ok(info)
@@ -119,6 +137,15 @@ mod tests {
             assert_eq!(m.page, "", "{bad} must not be opened");
         }
         assert!(parse_manifest("<html>Not Found</html>").is_err());
+
+        // The checksum is only kept if it is a real SHA-256, and the download address only if
+        // it is a web address.
+        let sum = "AB".repeat(32);
+        let m = parse_manifest(&format!(r#"{{"version":"1.0.0","sha256":"{sum}","exe":"https://example.com/app.exe"}}"#)).unwrap();
+        assert_eq!(m.sha256, "ab".repeat(32));
+        assert_eq!(m.exe, "https://example.com/app.exe");
+        let m = parse_manifest(r#"{"version":"1.0.0","sha256":"abc123","exe":"ftp://example.com/app.exe"}"#).unwrap();
+        assert_eq!((m.sha256.as_str(), m.exe.as_str()), ("", ""));
         assert!(parse_manifest(r#"{"build":3}"#).is_err());
     }
 }

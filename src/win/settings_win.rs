@@ -3,8 +3,9 @@
 use super::editor_win::{set_cursor, DWMWA_USE_IMMERSIVE_DARK_MODE, WM_DPICHANGED, WM_MOUSELEAVE};
 use super::util::{drop_state, key_from_vk, lparam_xy, mods, set_state, state, wide, Surface};
 use super::{
-    app, apply_settings, autostart_enabled, capture, check_updates, default_save_dir_text, open_folder, open_update_page,
-    pick_folder, register_hotkeys, set_autostart, unregister_hotkeys, version_text,
+    app, apply_settings, autostart_enabled, capture, check_updates, default_save_dir_text, do_install, do_uninstall,
+    install_state, install_update, open_folder, pick_folder, register_hotkeys, set_autostart, unregister_hotkeys,
+    version_text,
 };
 use cropmark::input::{Button, Event};
 use cropmark::settings::{MOD_ALT, MOD_CTRL, MOD_SHIFT, MOD_WIN};
@@ -72,6 +73,7 @@ pub unsafe fn open() {
     let mut ui = SettingsUi::new(settings, autostart_enabled(), default_save_dir_text(), &version_text(), fonts, mon.scale);
     ui.set_hotkey_errors(errors);
     ui.set_update_status(update);
+    ui.set_install_state(install_state());
     set_state(hwnd, SettingsState { ui, surf: None, tracking: false, suspended: false });
     app(|a| a.settings_win = hwnd);
     ShowWindow(hwnd, SW_SHOW);
@@ -175,7 +177,16 @@ unsafe fn run_actions(hwnd: HWND, cell: &RefCell<SettingsState>) {
                     }
                 }
                 SettingsAction::CheckUpdates => check_updates(),
-                SettingsAction::OpenUpdatePage => open_update_page(),
+                SettingsAction::InstallUpdate => install_update(),
+                // Both of these end with the app quitting, which takes this window with it.
+                SettingsAction::Install => {
+                    do_install();
+                    return;
+                }
+                SettingsAction::Uninstall => {
+                    do_uninstall(hwnd);
+                    return;
+                }
                 SettingsAction::Close => {
                     DestroyWindow(hwnd);
                     return;

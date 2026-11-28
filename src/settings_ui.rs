@@ -67,6 +67,16 @@ enum Id {
     CheckNow,
     GetUpdate,
     ScrollMax(u32),
+    Install,
+    Uninstall,
+}
+
+/// Whether this copy of the app is the installed one, and where it lives.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct InstallState {
+    pub installed: bool,
+    /// Folder the program is running from, shown under the status line.
+    pub location: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -83,8 +93,12 @@ pub enum SettingsAction {
     Recording(bool),
     /// Look for a newer build now, then report back with [`SettingsUi::set_update_status`].
     CheckUpdates,
-    /// Open the download page for the available update.
-    OpenUpdatePage,
+    /// Download and install the available update.
+    InstallUpdate,
+    /// Copy the app into the user's programs folder and set it to start with Windows.
+    Install,
+    /// Remove the installed copy.
+    Uninstall,
     Close,
 }
 
@@ -98,6 +112,7 @@ pub struct SettingsUi {
     default_folder: String,
     version: String,
     update: UpdateStatus,
+    install: InstallState,
     page: Page,
     mouse: Pt,
     hover: Option<Id>,
@@ -124,6 +139,7 @@ impl SettingsUi {
             default_folder,
             version: version.to_string(),
             update: UpdateStatus::Unknown,
+            install: InstallState::default(),
             page: Page::General,
             mouse: Pt::new(-1.0, -1.0),
             hover: None,
@@ -174,6 +190,10 @@ impl SettingsUi {
 
     pub fn set_update_status(&mut self, status: UpdateStatus) {
         self.update = status;
+    }
+
+    pub fn set_install_state(&mut self, state: InstallState) {
+        self.install = state;
     }
 
     pub fn add_folder(&mut self, path: String) {
@@ -339,7 +359,9 @@ impl SettingsUi {
                 self.update = UpdateStatus::Checking;
                 self.actions.push(SettingsAction::CheckUpdates);
             }
-            Id::GetUpdate => self.actions.push(SettingsAction::OpenUpdatePage),
+            Id::GetUpdate => self.actions.push(SettingsAction::InstallUpdate),
+            Id::Install => self.actions.push(SettingsAction::Install),
+            Id::Uninstall => self.actions.push(SettingsAction::Uninstall),
             Id::FolderOpen(i) => {
                 let path = self.settings.save_folders.get(i).cloned().unwrap_or_else(|| self.default_folder.clone());
                 self.actions.push(SettingsAction::OpenFolder(path));
@@ -603,11 +625,12 @@ impl SettingsUi {
             UpdateStatus::Checking => ("Checking…".to_string(), FG_DIM),
             UpdateStatus::UpToDate => ("You have the latest version.".to_string(), FG),
             UpdateStatus::Available(info) => (format!("Version {} is available.", describe(&info.version, info.build)), FG),
+            UpdateStatus::Installing(version) => (format!("Downloading and installing version {version}…"), FG),
             UpdateStatus::Failed(why) => (format!("Could not check: {why}"), WARN),
         };
         let row = RectF::new(l.x, l.y + 4.0 * s, l.w, 34.0 * s);
         let mut right = row.right();
-        let checking = self.update == UpdateStatus::Checking;
+        let checking = matches!(self.update, UpdateStatus::Checking | UpdateStatus::Installing(_));
         if !checking {
             let label = "Check now";
             let bw = f.measure(label, 13.0 * s, false) + 28.0 * s;
@@ -615,7 +638,7 @@ impl SettingsUi {
             right -= bw + 8.0 * s;
         }
         if matches!(self.update, UpdateStatus::Available(_)) {
-            let label = "Download";
+            let label = "Install update";
             let bw = f.measure(label, 13.0 * s, true) + 28.0 * s;
             self.button(cv, hits, RectF::new(right - bw, row.y, bw, 32.0 * s), label, Id::GetUpdate, true);
             right -= bw + 8.0 * s;
@@ -623,6 +646,25 @@ impl SettingsUi {
         let shown = elide_middle(f, &text, 13.0 * s, right - l.x - 8.0 * s);
         cv.text(f, l.x, row.y + 21.0 * s, &shown, 13.0 * s, false, color);
         l.y += 56.0 * s;
+
+        self.section(cv, l, "Installation");
+        let row = RectF::new(l.x, l.y + 2.0 * s, l.w, 34.0 * s);
+        let (label, id, primary, text) = if self.install.installed {
+            ("Uninstall", Id::Uninstall, false, "Installed. Starts with Windows and is in the Start menu.".to_string())
+        } else {
+            ("Install", Id::Install, true, "Not installed: running from where the file was saved.".to_string())
+        };
+        let bw = f.measure(label, 13.0 * s, primary) + 28.0 * s;
+        self.button(cv, hits, RectF::new(row.right() - bw, row.y, bw, 32.0 * s), label, id, primary);
+        let shown = elide_middle(f, &text, 13.0 * s, row.w - bw - 16.0 * s);
+        cv.text(f, l.x, row.y + 21.0 * s, &shown, 13.0 * s, false, FG);
+        l.y += 40.0 * s;
+        if !self.install.location.is_empty() {
+            let where_ = elide_middle(f, &self.install.location, 11.5 * s, l.w);
+            cv.text(f, l.x, l.y + 10.0 * s, &where_, 11.5 * s, false, FG_DIM);
+            l.y += 22.0 * s;
+        }
+        l.y += 8.0 * s;
 
         self.section(cv, l, "About");
         self.note(cv, l, "A fast, lightweight screenshot and annotation tool.", FG);

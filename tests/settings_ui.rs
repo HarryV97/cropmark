@@ -3,7 +3,8 @@
 use cropmark::font::Fonts;
 use cropmark::input::{Button, Event, Key, Mods};
 use cropmark::settings::{HotkeyId, OnClose, Settings, MOD_ALT, MOD_CTRL, MOD_SHIFT};
-use cropmark::settings_ui::{Page, SettingsAction, SettingsUi};
+use cropmark::settings_ui::{InstallState, Page, SettingsAction, SettingsUi};
+use cropmark::update::{UpdateInfo, UpdateStatus};
 use std::rc::Rc;
 
 struct Rig {
@@ -166,4 +167,30 @@ fn escape_closes_the_window_unless_a_shortcut_is_being_recorded() {
     rig.click("Hotkey(Area)");
     rig.ui.handle(Event::KeyDown(Key::Escape), Mods::NONE);
     assert!(rig.ui.take_actions().is_empty(), "Esc belongs to the recorder here");
+}
+
+#[test]
+fn an_available_update_can_be_installed_from_the_about_page() {
+    let Some(mut rig) = Rig::new(Settings::default()) else { return };
+    rig.page(Page::About);
+    assert!(rig.ui.targets().iter().all(|(n, _)| n != "GetUpdate"), "nothing to install until an update is known");
+    rig.ui.set_update_status(UpdateStatus::Available(UpdateInfo { version: "9.0.0".into(), build: 3, ..Default::default() }));
+    rig.ui.render(&mut rig.buf);
+    assert_eq!(rig.click("GetUpdate"), vec![SettingsAction::InstallUpdate]);
+    // While it downloads there is nothing to press twice.
+    rig.ui.set_update_status(UpdateStatus::Installing("9.0.0 (build 3)".into()));
+    rig.ui.render(&mut rig.buf);
+    assert!(rig.ui.targets().iter().all(|(n, _)| n != "GetUpdate" && n != "CheckNow"));
+}
+
+#[test]
+fn the_about_page_offers_install_or_uninstall_to_match_the_state() {
+    let Some(mut rig) = Rig::new(Settings::default()) else { return };
+    rig.page(Page::About);
+    assert_eq!(rig.click("Install"), vec![SettingsAction::Install]);
+    assert!(rig.ui.targets().iter().all(|(n, _)| n != "Uninstall"));
+    rig.ui.set_install_state(InstallState { installed: true, location: "C:\\Users\\me\\AppData\\Local\\Programs\\Cropmark".into() });
+    rig.ui.render(&mut rig.buf);
+    assert_eq!(rig.click("Uninstall"), vec![SettingsAction::Uninstall]);
+    assert!(rig.ui.targets().iter().all(|(n, _)| n != "Install"));
 }
