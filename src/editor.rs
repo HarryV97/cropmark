@@ -10,7 +10,7 @@ use crate::geom::{Pt, RectF, RectI};
 use crate::icons::{draw_icon, Icon};
 use crate::image::{blit_scaled, Image};
 use crate::input::{Button, Cursor, Event, Key, Mods};
-use crate::settings::OnClose;
+use crate::settings::{AfterCopy, OnClose};
 use crate::textfield::{sanitize_file_name, TextField};
 use crate::theme::{ACCENT, ACCENT_HOT, BAR, BAR_EDGE, BG, DISABLED, FG, FG_DIM, HOVER};
 use std::rc::Rc;
@@ -151,6 +151,8 @@ pub enum Action {
     /// Float this image on screen. The offset is where it sat within the original capture.
     Pin(Image, (i32, i32)),
     Close,
+    /// Send the editor window to the taskbar.
+    Minimise,
     /// Call [`Editor::tick`] after roughly this many milliseconds.
     Timer(u32),
 }
@@ -277,6 +279,7 @@ pub struct Editor {
     pub wheel_zooms: bool,
     pub esc_copies: bool,
     pub on_close: OnClose,
+    pub after_copy: AfterCopy,
 }
 
 impl Editor {
@@ -327,6 +330,7 @@ impl Editor {
             wheel_zooms: true,
             esc_copies: true,
             on_close: OnClose::Ask,
+            after_copy: AfterCopy::Close,
         };
         e.layout();
         e
@@ -787,6 +791,17 @@ impl Editor {
         self.actions.push(Action::Copy(img));
     }
 
+    /// Ctrl+C and the Copy button: copy, then get out of the way if the user has asked for
+    /// that. Closing goes through the normal close path, so unsaved edits still get their say.
+    fn copy_and_finish(&mut self) {
+        self.copy();
+        match self.after_copy {
+            AfterCopy::Stay => {}
+            AfterCopy::Minimise => self.actions.push(Action::Minimise),
+            AfterCopy::Close => self.request_close(),
+        }
+    }
+
     /// The whole (cropped) picture, ignoring any marquee: what a save writes.
     fn document_image(&mut self) -> Image {
         self.commit_text();
@@ -959,7 +974,7 @@ impl Editor {
             BtnId::Width(i) => self.set_width(i),
             BtnId::Undo => self.undo(),
             BtnId::Redo => self.redo(),
-            BtnId::Copy => self.copy(),
+            BtnId::Copy => self.copy_and_finish(),
             BtnId::Save => self.open_prompt(PromptKind::SaveAs),
             BtnId::Ocr => {
                 let img = self.output_image();
@@ -1382,7 +1397,7 @@ impl Editor {
                 Key::Char('Z') if mods.shift => self.redo(),
                 Key::Char('Z') => self.undo(),
                 Key::Char('Y') => self.redo(),
-                Key::Char('C') => self.copy(),
+                Key::Char('C') => self.copy_and_finish(),
                 Key::Char('S') if mods.shift => {
                     let img = self.document_image();
                     self.actions.push(Action::SaveAs { img, name: self.name.clone() });

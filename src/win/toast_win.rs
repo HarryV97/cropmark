@@ -15,6 +15,7 @@ const CLASS: &str = "CropmarkToast";
 const TIMER_HIDE: usize = 1;
 const SHOW_MS: u32 = 2400;
 const MAX_CHARS: usize = 96;
+const WDA_EXCLUDEFROMCAPTURE: u32 = 0x11;
 
 struct ToastState {
     surf: Surface,
@@ -38,6 +39,14 @@ fn tidy(text: &str) -> String {
         format!("{}…", cut.trim_end())
     } else {
         flat
+    }
+}
+
+/// Take down a confirmation that is still showing, before the screen is captured.
+pub unsafe fn dismiss() {
+    let hwnd = app(|a| std::mem::replace(&mut a.toast, null_mut()));
+    if !hwnd.is_null() {
+        DestroyWindow(hwnd);
     }
 }
 
@@ -82,6 +91,8 @@ pub unsafe fn show(text: &str) {
         return;
     }
     SetLayeredWindowAttributes(hwnd, 0, 246, LWA_ALPHA);
+    // A confirmation must never end up in the next screenshot (Windows 10 2004 and later).
+    SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
     let radius = (20.0 * s) as i32;
     // The window owns the region once it is set.
     SetWindowRgn(hwnd, CreateRoundRectRgn(0, 0, w + 1, h + 1, radius, radius), 0);

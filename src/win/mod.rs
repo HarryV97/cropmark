@@ -653,6 +653,7 @@ pub unsafe fn run_cmd(cmd: Cmd) {
         // of it helps nobody.
         return;
     }
+    toast_win::dismiss();
     match cmd {
         Cmd::Area => overlay_win::start(overlay_win::Mode::Area),
         Cmd::PickWindow => overlay_win::start(overlay_win::Mode::Window),

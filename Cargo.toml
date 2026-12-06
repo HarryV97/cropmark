@@ -1,6 +1,6 @@
 [package]
 name = "cropmark"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 description = "A fast, lightweight screenshot and annotation tool for Windows"
 build = "build.rs"

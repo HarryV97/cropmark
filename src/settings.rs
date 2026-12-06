@@ -120,6 +120,21 @@ pub enum OnClose {
     Discard,
 }
 
+/// What the editor does once a picture has been copied with Ctrl+C or the Copy button.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AfterCopy {
+    /// Keep the editor open, as it was.
+    Stay,
+    /// Send the editor to the taskbar, picture and edits intact.
+    #[serde(alias = "minimize")]
+    Minimise,
+    /// Close the editor: copying is the last step. Unsaved edits are handled the same way as
+    /// for any other close.
+    #[default]
+    Close,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Settings {
@@ -132,6 +147,7 @@ pub struct Settings {
     #[serde(skip_serializing)]
     save_folder: String,
     pub on_close_edited: OnClose,
+    pub after_copy: AfterCopy,
     /// Esc in the editor copies the image before closing, so a capture is never lost by accident.
     pub esc_copies: bool,
     /// Show the magnifier while selecting an area.
@@ -161,6 +177,7 @@ impl Default for Settings {
             save_folders: Vec::new(),
             save_folder: String::new(),
             on_close_edited: OnClose::default(),
+            after_copy: AfterCopy::default(),
             esc_copies: true,
             area_lens: true,
             wheel_zooms: true,
@@ -411,6 +428,15 @@ mod tests {
         let (s, upgraded) = Settings::load(r#"{ "version": 2, "after_capture": { "save_to_folder": false } }"#);
         assert!(!upgraded);
         assert!(!s.after_capture.save_to_folder);
+    }
+
+    #[test]
+    fn after_copy_reads_either_spelling_and_defaults_to_close() {
+        assert_eq!(Settings::default().after_copy, AfterCopy::Close);
+        assert_eq!(Settings::from_json(r#"{ "version": 2 }"#).after_copy, AfterCopy::Close, "files from before the option existed");
+        assert_eq!(Settings::from_json(r#"{ "version": 2, "after_copy": "minimize" }"#).after_copy, AfterCopy::Minimise);
+        assert_eq!(Settings::from_json(r#"{ "version": 2, "after_copy": "minimise" }"#).after_copy, AfterCopy::Minimise);
+        assert_eq!(Settings::from_json(r#"{ "version": 2, "after_copy": "stay" }"#).after_copy, AfterCopy::Stay);
     }
 
     #[test]

@@ -1,7 +1,10 @@
 //! The window that hosts the editor.
 
 use super::util::{drop_state, key_from_vk, lparam_xy, mods, set_state, state, wide, Surface};
-use super::{app, capture, clipboard, pin, plan_save, save_as, save_hint, saved_message, saver, start_ocr, submit_save, APP_NAME};
+use super::{
+    app, capture, clipboard, pin, plan_save, save_as, save_hint, saved_message, saver, start_ocr, submit_save, toast_win,
+    APP_NAME,
+};
 use cropmark::editor::{Action, Editor};
 use cropmark::geom::RectI;
 use cropmark::image::Image;
@@ -67,10 +70,12 @@ unsafe fn placement(img: &Image, mon: &capture::MonitorInfo) -> (i32, i32, i32, 
 
 /// Copy the user's current preferences into an editor.
 fn configure(ed: &mut Editor) {
-    let (wheel_zooms, esc_copies, on_close) = app(|a| (a.settings.wheel_zooms, a.settings.esc_copies, a.settings.on_close_edited));
+    let (wheel_zooms, esc_copies, on_close, after_copy) =
+        app(|a| (a.settings.wheel_zooms, a.settings.esc_copies, a.settings.on_close_edited, a.settings.after_copy));
     ed.wheel_zooms = wheel_zooms;
     ed.esc_copies = esc_copies;
     ed.on_close = on_close;
+    ed.after_copy = after_copy;
     ed.set_save_hint(save_hint());
 }
 
@@ -255,11 +260,23 @@ unsafe fn run_actions(hwnd: HWND, cell: &RefCell<EditorState>, actions: Vec<Acti
     }
     let main = app(|a| a.main);
     let mut close = false;
+    let mut minimise = false;
+    // If the editor is about to disappear, a message drawn inside it would never be seen.
+    let leaving = actions.iter().any(|a| matches!(a, Action::Close | Action::Minimise));
     for action in actions {
         match action {
             Action::Copy(img) => {
                 let ok = clipboard::set_image(main, img);
-                show_toast(hwnd, cell, if ok { "Copied to clipboard".into() } else { "The clipboard is busy, try again".into() });
+                let msg = if ok { "Copied to clipboard" } else { "The clipboard is busy, try again" };
+                if leaving && ok {
+                    toast_win::show(msg);
+                } else {
+                    show_toast(hwnd, cell, msg.into());
+                }
+                if !ok {
+                    // Nothing was copied, so do not take the picture away.
+                    return;
+                }
             }
             Action::CopyText(text) => {
                 clipboard::set_text(main, &text);
@@ -305,6 +322,7 @@ unsafe fn run_actions(hwnd: HWND, cell: &RefCell<EditorState>, actions: Vec<Acti
                 close = true;
             }
             Action::Close => close = true,
+            Action::Minimise => minimise = true,
             Action::Timer(ms) => {
                 SetTimer(hwnd, TIMER_TICK, ms, None);
             }
@@ -314,6 +332,8 @@ unsafe fn run_actions(hwnd: HWND, cell: &RefCell<EditorState>, actions: Vec<Acti
     sync_title(hwnd, cell);
     if close {
         DestroyWindow(hwnd);
+    } else if minimise {
+        ShowWindow(hwnd, SW_MINIMIZE);
     }
 }
 

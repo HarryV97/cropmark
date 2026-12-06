@@ -2,7 +2,7 @@
 
 use cropmark::font::Fonts;
 use cropmark::input::{Button, Event, Key, Mods};
-use cropmark::settings::{HotkeyId, OnClose, Settings, MOD_ALT, MOD_CTRL, MOD_SHIFT};
+use cropmark::settings::{AfterCopy, HotkeyId, OnClose, Settings, MOD_ALT, MOD_CTRL, MOD_SHIFT};
 use cropmark::settings_ui::{InstallState, Page, SettingsAction, SettingsUi};
 use cropmark::update::{UpdateInfo, UpdateStatus};
 use std::rc::Rc;
@@ -193,4 +193,15 @@ fn the_about_page_offers_install_or_uninstall_to_match_the_state() {
     rig.ui.render(&mut rig.buf);
     assert_eq!(rig.click("Uninstall"), vec![SettingsAction::Uninstall]);
     assert!(rig.ui.targets().iter().all(|(n, _)| n != "Install"));
+}
+
+#[test]
+fn what_happens_after_copying_is_a_three_way_choice() {
+    let Some(mut rig) = Rig::new(Settings::default()) else { return };
+    assert_eq!(rig.ui.settings.after_copy, AfterCopy::Close);
+    assert_eq!(rig.click("AfterCopy(Minimise)"), vec![SettingsAction::Changed]);
+    assert_eq!(rig.ui.settings.after_copy, AfterCopy::Minimise);
+    rig.click("AfterCopy(Stay)");
+    assert_eq!(rig.ui.settings.after_copy, AfterCopy::Stay);
+    assert!(rig.click("AfterCopy(Stay)").is_empty(), "choosing the current option changes nothing");
 }

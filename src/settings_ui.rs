@@ -10,7 +10,7 @@ use crate::draw::Canvas;
 use crate::font::Fonts;
 use crate::geom::{Pt, RectF, RectI};
 use crate::input::{Button, Cursor, Event, Key, Mods};
-use crate::settings::{hotkey_name, HotkeyId, Hotkeys, OnClose, Settings};
+use crate::settings::{hotkey_name, AfterCopy, HotkeyId, Hotkeys, OnClose, Settings};
 use crate::theme::{ACCENT, ACCENT_HOT, BAR, BAR_EDGE, BG, FG, FG_DIM, HOVER, ROW_HOVER, WARN};
 use crate::update::{describe, UpdateStatus};
 use std::rc::Rc;
@@ -56,6 +56,7 @@ enum Id {
     Page(Page),
     Toggle(Toggle),
     OnClose(OnClose),
+    AfterCopy(AfterCopy),
     DelayMinus,
     DelayPlus,
     Hotkey(HotkeyId),
@@ -321,6 +322,12 @@ impl SettingsUi {
                     self.actions.push(SettingsAction::Changed);
                 }
             }
+            Id::AfterCopy(v) => {
+                if self.settings.after_copy != v {
+                    self.settings.after_copy = v;
+                    self.actions.push(SettingsAction::Changed);
+                }
+            }
             Id::DelayMinus | Id::DelayPlus => {
                 let d = self.settings.delay_seconds as i32 + if id == Id::DelayPlus { 1 } else { -1 };
                 let d = d.clamp(1, 10) as u32;
@@ -457,6 +464,10 @@ impl SettingsUi {
         let segs: Vec<(Id, &str, bool)> =
             options.iter().map(|(v, label)| (Id::OnClose(*v), *label, self.settings.on_close_edited == *v)).collect();
         self.choice(cv, hits, l, "When an edited picture has not been saved", &segs);
+        let options = [(AfterCopy::Stay, "Stay open"), (AfterCopy::Minimise, "Minimise"), (AfterCopy::Close, "Close")];
+        let segs: Vec<(Id, &str, bool)> =
+            options.iter().map(|(v, label)| (Id::AfterCopy(*v), *label, self.settings.after_copy == *v)).collect();
+        self.choice(cv, hits, l, "After copying with Ctrl+C", &segs);
 
         self.section(cv, l, "Startup");
         self.toggle(cv, hits, l, Toggle::Autostart, "Start with Windows", "");

@@ -7,7 +7,7 @@ use cropmark::font::Fonts;
 use cropmark::geom::{Pt, RectF, RectI};
 use cropmark::image::Image;
 use cropmark::input::{Button, Event, Key, Mods};
-use cropmark::settings::OnClose;
+use cropmark::settings::{AfterCopy, OnClose};
 use std::rc::Rc;
 
 const W: i32 = 900;
@@ -170,9 +170,64 @@ fn copy_with_a_marquee_copies_only_that_region() {
     let Some((mut ed, o)) = editor() else { return };
     ed.set_tool(Tool::Select);
     drag(&mut ed, o, (10.0, 10.0), (110.0, 60.0));
+    ed.after_copy = AfterCopy::Stay;
     key(&mut ed, Key::Char('C'), Mods::CTRL);
     let actions = ed.take_actions();
     assert!(matches!(actions.as_slice(), [Action::Copy(img)] if (img.w, img.h) == (100, 50)));
+}
+
+#[test]
+fn by_default_copying_is_the_last_step_and_closes_the_editor() {
+    let Some((mut ed, _)) = editor() else { return };
+    key(&mut ed, Key::Char('C'), Mods::CTRL);
+    assert!(matches!(ed.take_actions().as_slice(), [Action::Copy(_), Action::Close]));
+}
+
+#[test]
+fn copying_can_minimise_or_leave_the_editor_alone_instead() {
+    let Some((mut ed, _)) = editor() else { return };
+    ed.after_copy = AfterCopy::Minimise;
+    key(&mut ed, Key::Char('C'), Mods::CTRL);
+    assert!(matches!(ed.take_actions().as_slice(), [Action::Copy(_), Action::Minimise]));
+
+    ed.after_copy = AfterCopy::Stay;
+    key(&mut ed, Key::Char('C'), Mods::CTRL);
+    assert!(matches!(ed.take_actions().as_slice(), [Action::Copy(_)]));
+}
+
+#[test]
+fn the_copy_button_finishes_the_same_way_as_the_shortcut() {
+    let Some((mut ed, _)) = editor() else { return };
+    ed.after_copy = AfterCopy::Minimise;
+    // Second button from the right in the toolbar.
+    let (x, y) = (W as f32 - 8.0 - 34.0 - 36.0 + 17.0, 23.0);
+    ed.handle(Event::MouseMove { x, y }, Mods::NONE);
+    ed.handle(Event::MouseDown { button: Button::Left, x, y }, Mods::NONE);
+    ed.handle(Event::MouseUp { button: Button::Left, x, y }, Mods::NONE);
+    assert!(matches!(ed.take_actions().as_slice(), [Action::Copy(_), Action::Minimise]));
+}
+
+#[test]
+fn copy_then_close_still_offers_to_save_edits_first() {
+    let Some((mut ed, o)) = editor() else { return };
+    ed.set_name("shot");
+    ed.set_tool(Tool::Arrow);
+    drag(&mut ed, o, (50.0, 50.0), (150.0, 90.0));
+    key(&mut ed, Key::Char('C'), Mods::CTRL);
+    // Copied straight away; the close waits for the answer about the unsaved edits.
+    assert!(matches!(ed.take_actions().as_slice(), [Action::Copy(_)]));
+    assert!(ed.is_prompt_open());
+    key(&mut ed, Key::Enter, Mods::NONE);
+    assert!(matches!(ed.take_actions().as_slice(), [Action::Save { name, .. }, Action::Close] if name == "shot"));
+}
+
+#[test]
+fn escape_closes_whatever_the_copy_setting_says() {
+    let Some((mut ed, _)) = editor() else { return };
+    ed.after_copy = AfterCopy::Minimise;
+    key(&mut ed, Key::Escape, Mods::NONE);
+    // One copy, then a close: the copy setting applies to Ctrl+C, not to Esc.
+    assert!(matches!(ed.take_actions().as_slice(), [Action::Copy(_), Action::Close]));
 }
 
 #[test]

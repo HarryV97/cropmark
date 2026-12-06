@@ -41,7 +41,7 @@ copy you are running.
 
 ## Status
 
-Version 0.5. Capture (including scrolling capture), annotate, save, copy, text recognition,
+Version 0.6. Capture (including scrolling capture), annotate, save, copy, text recognition,
 settings, installing and self-updating all work.
 
 How it has been verified: the unit and behaviour tests pass on Linux and on a Windows runner
@@ -115,7 +115,7 @@ the top. The wheel, `Page Up`/`Page Down` and `Home`/`End` scroll it; `Ctrl`+whe
 | Input                         | Action                                                       |
 | ----------------------------- | ------------------------------------------------------------ |
 | `Esc`                         | Deselect; with nothing selected, copy and close              |
-| `Ctrl+C`                      | Copy (only the selected region if there is one)              |
+| `Ctrl+C`                      | Copy (only the selected region if there is one), then close  |
 | `Ctrl+S`                      | Save now, under the picture's current name                   |
 | Save button                   | Save under a name you type                                   |
 | `Ctrl+Shift+S`                | Save anywhere, through the Windows save dialog               |
@@ -132,6 +132,10 @@ the top. The wheel, `Page Up`/`Page Down` and `Home`/`End` scroll it; `Ctrl`+whe
 | Wheel, `+` / `-`              | Zoom at the cursor (a pixel grid appears from 1200%)         |
 | `Ctrl+0` / `Ctrl+1`           | 100% / fit                                                   |
 | Right-drag, `Space` + drag    | Pan                                                          |
+
+`Ctrl+C` and the Copy button treat copying as the last step: the picture goes to the clipboard
+and the editor closes, asking about unsaved edits as usual. Settings → General can make it
+minimise instead, or stay open as it did before version 0.6.
 
 Each tool remembers its own colour and thickness. Blur, pixelate, spotlight and crop are
 non-destructive: they can be moved, resized, deleted or undone until the image is exported.
@@ -170,7 +174,7 @@ recognition language is installed, add one under Settings → Time & language �
 Tray menu → *Settings…*. Changes apply immediately.
 
 - **General**: what happens after a capture (open the editor, copy, save automatically), what
-  `Esc` and closing do, start with Windows.
+  `Esc`, `Ctrl+C` and closing do, start with Windows.
 - **Saving**: the screenshot folders.
 - **Shortcuts**: click a shortcut and press the new keys. A combination that another program
   already holds is flagged.
