@@ -2,7 +2,7 @@
 //! Drag to move, scroll to resize, right-click for a menu, double-click or Esc to dismiss.
 
 use super::util::{drop_state, set_state, state, wide, Surface};
-use super::{app, clipboard, default_base_name, plan_save, saver, submit_save};
+use super::{app, clipboard, default_base_name, plan_save, save_dirs, saver, submit_save};
 use cropmark::color::Rgba;
 use cropmark::draw::Canvas;
 use cropmark::geom::RectI;
@@ -76,7 +76,7 @@ unsafe fn context_menu(hwnd: HWND, x: i32, y: i32) {
             clipboard::set_image(app(|a| a.main), img);
         }
         (M_SAVE, Some(img)) => {
-            let (_, paths) = plan_save(&default_base_name(), &std::collections::HashSet::new());
+            let (_, paths) = plan_save(&default_base_name(), &std::collections::HashSet::new(), &save_dirs(), "png");
             submit_save(saver::Job { img, paths, reply_to: 0, announce: true });
         }
         (M_CLOSE, _) => {

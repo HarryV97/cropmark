@@ -153,6 +153,13 @@ pub enum Action {
     Close,
     /// Send the editor window to the taskbar.
     Minimise,
+    /// The picture waiting to replace this one may now be loaded: any unsaved edits have been
+    /// saved or deliberately dropped. Answers [`Editor::request_replace`].
+    Proceed,
+    /// Ask for a file to open.
+    OpenFile,
+    /// Open whatever image (or image file) is on the clipboard.
+    OpenClipboard,
     /// Call [`Editor::tick`] after roughly this many milliseconds.
     Timer(u32),
 }
@@ -177,6 +184,8 @@ enum PromptKind {
     SaveAs,
     /// The editor is closing with unsaved edits.
     CloseAsk,
+    /// Another picture is about to replace this one, which has unsaved edits.
+    ReplaceAsk,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -270,6 +279,11 @@ pub struct Editor {
 
     /// File name of this picture, without extension.
     name: String,
+    /// Extension a save will use, without the dot.
+    ext: String,
+    /// Name to suggest the first time an opened file is saved, so the original is not
+    /// mistaken for the copy. Cleared once a name has been chosen.
+    first_save_name: Option<String>,
     /// Where a save goes, shown in the name panel (e.g. "Pictures\\Screenshots").
     save_hint: String,
     /// Document state at the last save; `None` if it has never been written to disk.
@@ -324,6 +338,8 @@ impl Editor {
             hover: None,
             actions: Vec::new(),
             name: "Screenshot".to_string(),
+            ext: "png".to_string(),
+            first_save_name: None,
             save_hint: String::new(),
             saved_state: None,
             prompt: None,
@@ -352,6 +368,8 @@ impl Editor {
         self.ruler = None;
         self.saved_state = None;
         self.prompt = None;
+        self.first_save_name = None;
+        self.ext = "png".to_string();
         self.fitted = true;
         self.fit();
     }
@@ -367,6 +385,27 @@ impl Editor {
 
     pub fn set_name(&mut self, name: impl Into<String>) {
         self.name = name.into();
+    }
+
+    /// This picture was opened from a file called `stem`. The title shows that name, and the
+    /// first save suggests "`stem` edited" so the copy is easy to tell from the original.
+    pub fn set_opened_file(&mut self, stem: &str) {
+        self.name = stem.to_string();
+        self.first_save_name = Some(format!("{stem} edited"));
+    }
+
+    pub fn extension(&self) -> &str {
+        &self.ext
+    }
+
+    /// The file type a save produces, e.g. "jpg" to keep an opened photo a JPEG.
+    pub fn set_extension(&mut self, ext: &str) {
+        self.ext = ext.trim_start_matches('.').to_ascii_lowercase();
+    }
+
+    /// Name the next save would use.
+    fn save_name(&self) -> String {
+        self.first_save_name.clone().unwrap_or_else(|| self.name.clone())
     }
 
     /// Describe where saves go, for the name panel.
@@ -817,6 +856,8 @@ impl Editor {
     /// Save under the current name without asking anything.
     fn save_now(&mut self) {
         let img = self.document_image();
+        self.name = self.save_name();
+        self.first_save_name = None;
         self.actions.push(Action::Save { img, name: self.name.clone() });
         self.mark_saved();
     }
@@ -825,7 +866,27 @@ impl Editor {
         self.commit_text();
         self.drag = Drag::None;
         self.hover = None;
-        self.prompt = Some(Prompt { kind, field: TextField::new(&self.name), hover: None, pressed: None });
+        let suggestion = self.save_name();
+        self.prompt = Some(Prompt { kind, field: TextField::new(&suggestion), hover: None, pressed: None });
+    }
+
+    /// Another picture wants to take this one's place. Unsaved edits are handled the way the
+    /// user has chosen for closing; once that is settled the editor answers with
+    /// [`Action::Proceed`]. If the user decides to keep editing, nothing is emitted.
+    pub fn request_replace(&mut self) {
+        self.prompt = None;
+        self.commit_text();
+        if self.has_unsaved_changes() {
+            match self.on_close {
+                OnClose::Ask => {
+                    self.open_prompt(PromptKind::ReplaceAsk);
+                    return;
+                }
+                OnClose::Save => self.save_now(),
+                OnClose::Discard => {}
+            }
+        }
+        self.actions.push(Action::Proceed);
     }
 
     /// Close the editor, first dealing with unsaved edits the way the user has chosen.
@@ -856,18 +917,21 @@ impl Editor {
 
     fn prompt_choose(&mut self, choice: PromptBtn) {
         let Some(p) = self.prompt.take() else { return };
+        let then = match p.kind {
+            PromptKind::CloseAsk => Some(Action::Close),
+            PromptKind::ReplaceAsk => Some(Action::Proceed),
+            PromptKind::SaveAs => None,
+        };
         match choice {
             PromptBtn::Back => {}
-            PromptBtn::Discard => self.actions.push(Action::Close),
+            PromptBtn::Discard => self.actions.extend(then),
             PromptBtn::Save => {
                 let typed = sanitize_file_name(p.field.text());
                 if !typed.is_empty() {
-                    self.name = typed;
+                    self.first_save_name = Some(typed);
                 }
                 self.save_now();
-                if p.kind == PromptKind::CloseAsk {
-                    self.actions.push(Action::Close);
-                }
+                self.actions.extend(then);
             }
         }
     }
@@ -880,10 +944,11 @@ impl Editor {
         let h = 164.0 * s;
         let panel = RectF::new((area.x + (area.w - w) * 0.5).round(), (area.y + (area.h - h) * 0.4).max(area.y + 4.0).round(), w, h);
         let pad = 18.0 * s;
-        let ext_w = self.fonts.measure(".png", 13.0 * s, false) + 8.0 * s;
+        let ext_w = self.fonts.measure(&format!(".{}", self.ext), 13.0 * s, false) + 8.0 * s;
         let field = RectF::new(panel.x + pad, panel.y + 46.0 * s, w - pad * 2.0 - ext_w, 34.0 * s);
         let labels: &[(PromptBtn, &'static str)] = match p.kind {
             PromptKind::CloseAsk => &[(PromptBtn::Save, "Save"), (PromptBtn::Discard, "Don't save"), (PromptBtn::Back, "Keep editing")],
+            PromptKind::ReplaceAsk => &[(PromptBtn::Save, "Save"), (PromptBtn::Discard, "Don't save"), (PromptBtn::Back, "Cancel")],
             PromptKind::SaveAs => &[(PromptBtn::Save, "Save"), (PromptBtn::Back, "Cancel")],
         };
         // Laid out right to left so the primary button sits in the corner.
@@ -1403,6 +1468,14 @@ impl Editor {
                     self.actions.push(Action::SaveAs { img, name: self.name.clone() });
                 }
                 Key::Char('S') => self.save_now(),
+                Key::Char('O') => {
+                    self.commit_text();
+                    self.actions.push(Action::OpenFile);
+                }
+                Key::Char('V') if mods.shift => {
+                    self.commit_text();
+                    self.actions.push(Action::OpenClipboard);
+                }
                 Key::Char('P') => self.activate(BtnId::Pin),
                 Key::Char('T') => self.activate(BtnId::Ocr),
                 Key::Char('W') => self.request_close(),
@@ -1579,6 +1652,7 @@ impl Editor {
         let pad = 18.0 * s;
         let title = match p.kind {
             PromptKind::CloseAsk => "Save the edited picture?",
+            PromptKind::ReplaceAsk => "Save the edited picture first?",
             PromptKind::SaveAs => "Save picture as",
         };
         cv.text(fonts, panel.x + pad, panel.y + 30.0 * s, title, 14.0 * s, true, FG);
@@ -1586,10 +1660,12 @@ impl Editor {
         p.field.draw(cv, fonts, layout.field, 13.0 * s, s, FG, Rgba::rgb(0x17, 0x18, 0x1B), ACCENT);
         let lm = fonts.line_metrics(13.0 * s, false);
         let base = layout.field.y + (layout.field.h - (lm.ascent + lm.descent)) * 0.5 + lm.ascent;
-        cv.text(fonts, layout.field.right() + 8.0 * s, base, ".png", 13.0 * s, false, FG_DIM);
+        cv.text(fonts, layout.field.right() + 8.0 * s, base, &format!(".{}", self.ext), 13.0 * s, false, FG_DIM);
 
         if !self.save_hint.is_empty() {
             let hint = format!("Saves to {}", self.save_hint);
+            // Folder paths can be long; keep both ends so the drive and the folder stay readable.
+            let hint = crate::settings_ui::elide_middle(fonts, &hint, 11.5 * s, panel.w - pad * 2.0);
             let clip = RectF::new(panel.x + pad, layout.field.bottom(), panel.w - pad * 2.0, 26.0 * s).to_i();
             cv.text_clipped(fonts, clip, panel.x + pad, layout.field.bottom() + 19.0 * s, &hint, 11.5 * s, false, FG_DIM);
         }

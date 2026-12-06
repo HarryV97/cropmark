@@ -528,3 +528,130 @@ fn an_ordinary_capture_still_zooms_with_the_wheel() {
     ed.handle(Event::Wheel { delta: 1.0, x: o.x + 100.0, y: o.y + 100.0 }, Mods::NONE);
     assert_eq!(ed.zoom(), 1.5);
 }
+
+// ---- opening pictures -------------------------------------------------------------------------
+
+#[test]
+fn an_untouched_picture_makes_way_for_the_next_one_straight_away() {
+    let Some((mut ed, _)) = editor() else { return };
+    ed.request_replace();
+    assert!(matches!(ed.take_actions().as_slice(), [Action::Proceed]));
+    assert!(!ed.is_prompt_open());
+}
+
+#[test]
+fn opening_another_picture_over_unsaved_edits_asks_first() {
+    let Some((mut ed, o)) = editor() else { return };
+    ed.set_name("shot");
+    ed.set_tool(Tool::Arrow);
+    drag(&mut ed, o, (50.0, 50.0), (150.0, 90.0));
+    ed.request_replace();
+    assert!(ed.take_actions().is_empty(), "nothing is replaced until the question is answered");
+    assert!(ed.is_prompt_open());
+    // Enter saves, then lets the new picture in.
+    key(&mut ed, Key::Enter, Mods::NONE);
+    assert!(matches!(ed.take_actions().as_slice(), [Action::Save { name, .. }, Action::Proceed] if name == "shot"));
+}
+
+#[test]
+fn cancelling_the_question_keeps_the_current_picture() {
+    let Some((mut ed, o)) = editor() else { return };
+    ed.set_tool(Tool::Arrow);
+    drag(&mut ed, o, (50.0, 50.0), (150.0, 90.0));
+    ed.request_replace();
+    // Esc here means "not now": unlike when closing, it must not throw the edits away.
+    key(&mut ed, Key::Escape, Mods::NONE);
+    assert!(ed.take_actions().is_empty());
+    assert!(!ed.is_prompt_open());
+    assert_eq!(ed.doc.items.len(), 1);
+}
+
+#[test]
+fn never_ask_lets_the_new_picture_in_without_saving() {
+    let Some((mut ed, o)) = editor() else { return };
+    ed.set_tool(Tool::Arrow);
+    drag(&mut ed, o, (50.0, 50.0), (150.0, 90.0));
+    ed.request_replace();
+    assert!(ed.is_prompt_open());
+    ed.on_close = OnClose::Discard;
+    // Asking again with "never ask" in force answers on the user's behalf.
+    ed.request_replace();
+    assert!(matches!(ed.take_actions().as_slice(), [Action::Proceed]));
+}
+
+#[test]
+fn the_close_setting_decides_what_happens_to_edits_when_another_picture_opens() {
+    let Some((mut ed, o)) = editor() else { return };
+    ed.set_name("shot");
+    ed.on_close = OnClose::Save;
+    ed.set_tool(Tool::Arrow);
+    drag(&mut ed, o, (50.0, 50.0), (150.0, 90.0));
+    ed.request_replace();
+    assert!(matches!(ed.take_actions().as_slice(), [Action::Save { name, .. }, Action::Proceed] if name == "shot"));
+}
+
+#[test]
+fn an_opened_file_is_saved_as_a_separate_edited_copy() {
+    let Some((mut ed, o)) = editor() else { return };
+    ed.set_opened_file("holiday");
+    ed.set_extension("JPG");
+    assert_eq!(ed.extension(), "jpg");
+    assert_eq!(ed.title(), "holiday", "the title names the file that was opened");
+    ed.set_tool(Tool::Arrow);
+    drag(&mut ed, o, (50.0, 50.0), (150.0, 90.0));
+    key(&mut ed, Key::Char('S'), Mods::CTRL);
+    assert!(matches!(ed.take_actions().as_slice(), [Action::Save { name, .. }] if name == "holiday edited"));
+    assert_eq!(ed.title(), "holiday edited");
+    // Later saves keep going to the same copy.
+    drag(&mut ed, o, (200.0, 50.0), (300.0, 90.0));
+    key(&mut ed, Key::Char('S'), Mods::CTRL);
+    assert!(matches!(ed.take_actions().as_slice(), [Action::Save { name, .. }] if name == "holiday edited"));
+}
+
+#[test]
+fn the_name_question_for_an_opened_file_suggests_the_edited_copy() {
+    let Some((mut ed, o)) = editor() else { return };
+    ed.set_opened_file("holiday");
+    ed.set_tool(Tool::Arrow);
+    drag(&mut ed, o, (50.0, 50.0), (150.0, 90.0));
+    ed.request_close();
+    key(&mut ed, Key::Enter, Mods::NONE);
+    assert!(matches!(ed.take_actions().as_slice(), [Action::Save { name, .. }, Action::Close] if name == "holiday edited"));
+
+    // A name typed into the question wins over the suggestion.
+    let Some((mut ed, o)) = editor() else { return };
+    ed.set_opened_file("holiday");
+    ed.set_tool(Tool::Arrow);
+    drag(&mut ed, o, (50.0, 50.0), (150.0, 90.0));
+    ed.request_close();
+    for c in "beach".chars() {
+        ed.handle(Event::Text(c), Mods::NONE);
+    }
+    key(&mut ed, Key::Enter, Mods::NONE);
+    assert!(matches!(ed.take_actions().as_slice(), [Action::Save { name, .. }, Action::Close] if name == "beach"));
+}
+
+#[test]
+fn a_new_capture_resets_the_file_type_and_naming() {
+    let Some((mut ed, _)) = editor() else { return };
+    ed.set_opened_file("holiday");
+    ed.set_extension("jpg");
+    ed.set_image(Image::filled(10, 10, Rgba::WHITE));
+    assert_eq!(ed.extension(), "png");
+    ed.set_name("Cropmark 2026-12-06 10.00.00");
+    ed.set_tool(Tool::Rect);
+    key(&mut ed, Key::Char('S'), Mods::CTRL);
+    assert!(matches!(ed.take_actions().as_slice(), [Action::Save { name, .. }] if name == "Cropmark 2026-12-06 10.00.00"));
+}
+
+#[test]
+fn ctrl_o_and_ctrl_shift_v_ask_the_shell_to_open_something() {
+    let Some((mut ed, _)) = editor() else { return };
+    key(&mut ed, Key::Char('O'), Mods::CTRL);
+    assert!(matches!(ed.take_actions().as_slice(), [Action::OpenFile]));
+    key(&mut ed, Key::Char('V'), Mods::CTRL_SHIFT);
+    assert!(matches!(ed.take_actions().as_slice(), [Action::OpenClipboard]));
+    // Plain Ctrl+V is kept free for pasting a picture onto this one, later.
+    key(&mut ed, Key::Char('V'), Mods::CTRL);
+    assert!(ed.take_actions().is_empty());
+}

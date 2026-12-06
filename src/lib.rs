@@ -12,6 +12,7 @@ pub mod font;
 pub mod geom;
 pub mod icons;
 pub mod image;
+pub mod imagefile;
 pub mod input;
 #[cfg(windows)]
 pub mod ocr;
@@ -23,6 +24,8 @@ pub mod stitch;
 pub mod textfield;
 pub mod theme;
 pub mod update;
+#[cfg(windows)]
+pub mod wic;
 
 /// Version from Cargo.toml.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

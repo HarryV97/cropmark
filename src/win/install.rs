@@ -11,10 +11,19 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
 use windows_sys::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegDeleteKeyW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_DWORD, REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegDeleteKeyValueW, RegDeleteKeyW, RegDeleteTreeW, RegSetValueExW, HKEY,
+    HKEY_CURRENT_USER, KEY_SET_VALUE, REG_DWORD, REG_SZ,
 };
+use windows_sys::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
 
 const UNINSTALL_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Cropmark";
+const CLASSES: &str = "Software\\Classes";
+/// The file type Cropmark offers itself under in Explorer's "Open with" menu.
+const PROGID: &str = "Cropmark.Picture";
+/// Right-click entry for every file Windows considers a picture.
+const EDIT_VERB: &str = "Software\\Classes\\SystemFileAssociations\\image\\shell\\Cropmark";
+/// Extensions to appear under "Open with". Cropmark never makes itself the default program.
+const OPEN_WITH: [&str; 12] = [".png", ".jpg", ".jpeg", ".jpe", ".jfif", ".bmp", ".gif", ".tif", ".tiff", ".webp", ".heic", ".ico"];
 const EXE_NAME: &str = "cropmark.exe";
 /// The previous program file during an update. It cannot be deleted while it is still running,
 /// so it is renamed out of the way and removed the next time the app starts.
@@ -99,6 +108,58 @@ unsafe fn reg_set_dword(key: HKEY, name: &str, value: u32) {
     RegSetValueExW(key, wide(name).as_ptr(), 0, REG_DWORD, &value as *const u32 as *const u8, 4);
 }
 
+/// Create `path` under HKEY_CURRENT_USER and set its default value (`name` "") or a named value.
+unsafe fn reg_write(path: &str, name: &str, value: &str) {
+    let mut key: HKEY = null_mut();
+    if RegCreateKeyExW(HKEY_CURRENT_USER, wide(path).as_ptr(), 0, null(), 0, KEY_SET_VALUE, null(), &mut key, null_mut()) == 0 {
+        reg_set_str(key, name, value);
+        RegCloseKey(key);
+    }
+}
+
+/// Offer Cropmark for pictures in Explorer: an "Edit with Cropmark" item when right-clicking a
+/// picture, and an entry in its "Open with" list. The default program is left alone.
+unsafe fn register_file_types(exe: &Path) {
+    let exe_text = exe.to_string_lossy();
+    let command = format!("\"{exe_text}\" open \"%1\"");
+    let icon = format!("\"{exe_text}\",0");
+
+    reg_write(EDIT_VERB, "", "Edit with Cropmark");
+    reg_write(EDIT_VERB, "MUIVerb", "Edit with Cropmark");
+    reg_write(EDIT_VERB, "Icon", &icon);
+    reg_write(&format!("{EDIT_VERB}\\command"), "", &command);
+
+    let progid = format!("{CLASSES}\\{PROGID}");
+    reg_write(&progid, "", "Picture");
+    reg_write(&progid, "FriendlyTypeName", "Picture");
+    reg_write(&format!("{progid}\\DefaultIcon"), "", &icon);
+    reg_write(&format!("{progid}\\shell\\open"), "FriendlyAppName", APP_NAME);
+    reg_write(&format!("{progid}\\shell\\open\\command"), "", &command);
+    for ext in OPEN_WITH {
+        reg_write(&format!("{CLASSES}\\{ext}\\OpenWithProgids"), PROGID, "");
+    }
+
+    // Under "Choose another app", Windows names programs by this key.
+    let app_key = format!("{CLASSES}\\Applications\\{EXE_NAME}");
+    reg_write(&app_key, "FriendlyAppName", APP_NAME);
+    reg_write(&format!("{app_key}\\shell\\open\\command"), "", &command);
+    for ext in OPEN_WITH {
+        reg_write(&format!("{app_key}\\SupportedTypes"), ext, "");
+    }
+    SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, null(), null());
+}
+
+unsafe fn unregister_file_types() {
+    RegDeleteTreeW(HKEY_CURRENT_USER, wide(EDIT_VERB).as_ptr());
+    RegDeleteTreeW(HKEY_CURRENT_USER, wide(&format!("{CLASSES}\\{PROGID}")).as_ptr());
+    RegDeleteTreeW(HKEY_CURRENT_USER, wide(&format!("{CLASSES}\\Applications\\{EXE_NAME}")).as_ptr());
+    for ext in OPEN_WITH {
+        // Only our own entry goes; whatever else the extension lists is not ours to touch.
+        RegDeleteKeyValueW(HKEY_CURRENT_USER, wide(&format!("{CLASSES}\\{ext}\\OpenWithProgids")).as_ptr(), wide(PROGID).as_ptr());
+    }
+    SHChangeNotify(SHCNE_ASSOCCHANGED as i32, SHCNF_IDLIST, null(), null());
+}
+
 /// The entry that makes the app appear under Settings > Apps, with its Uninstall button.
 unsafe fn write_uninstall_entry(exe: &Path) {
     let mut key: HKEY = null_mut();
@@ -134,13 +195,16 @@ pub unsafe fn install() -> Result<(PathBuf, Option<String>), String> {
     let note = create_shortcut(&dst, &start_menu_link()).err();
     set_autostart_to(Some(&dst));
     write_uninstall_entry(&dst);
+    register_file_types(&dst);
     Ok((dst, note))
 }
 
-/// Keep the version shown under Settings > Apps current after the app updates itself.
+/// Keep the registrations current after the app updates itself, which also gives copies
+/// installed before a registration existed the newer ones.
 pub unsafe fn refresh_registration() {
     if is_installed() {
         write_uninstall_entry(&installed_exe());
+        register_file_types(&installed_exe());
     }
 }
 
@@ -149,6 +213,7 @@ pub unsafe fn refresh_registration() {
 pub unsafe fn uninstall() -> Result<(), String> {
     set_autostart_to(None);
     let _ = std::fs::remove_file(start_menu_link());
+    unregister_file_types();
     RegDeleteKeyW(HKEY_CURRENT_USER, wide(UNINSTALL_KEY).as_ptr());
     schedule_removal()
 }

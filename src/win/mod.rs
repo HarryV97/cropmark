@@ -18,7 +18,8 @@ mod toast_win;
 mod util;
 
 use cropmark::draw::Canvas;
-use cropmark::encode::{decode_png, encode_png, PngSpeed};
+use cropmark::encode::PngSpeed;
+use cropmark::imagefile::{encode, Format};
 use cropmark::font::Fonts;
 use cropmark::geom::RectI;
 use cropmark::image::Image;
@@ -52,7 +53,7 @@ use windows_sys::Win32::UI::Controls::Dialogs::{
 use windows_sys::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey};
 use windows_sys::Win32::UI::Shell::{
-    FOLDERID_Pictures, SHGetKnownFolderPath, ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE,
+    FOLDERID_Downloads, FOLDERID_Pictures, SHGetKnownFolderPath, ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE,
     NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -97,6 +98,7 @@ const M_DELAYED: usize = 5;
 const M_OCR: usize = 6;
 const M_SCROLL: usize = 7;
 const M_OPEN: usize = 10;
+const M_OPEN_CLIPBOARD: usize = 11;
 const M_FOLDER: usize = 20;
 const M_SETTINGS: usize = 21;
 const M_UPDATE: usize = 30;
@@ -146,6 +148,8 @@ pub struct App {
     /// The status window of a scrolling capture in progress, if any.
     pub scroll: HWND,
     pub last_area: Option<RectI>,
+    /// Folder the open dialog was last used in, for this run.
+    pub last_open_dir: Option<PathBuf>,
     pub update: UpdateStatus,
     pub hotkey_errors: Vec<(HotkeyId, String)>,
     /// Version and build already announced, so the daily check does not nag about the same one.
@@ -288,17 +292,23 @@ pub unsafe fn apply_settings(new: Settings, register: bool) -> Vec<(HotkeyId, St
 
 // ---- where pictures go --------------------------------------------------------------------
 
-fn default_save_dir() -> PathBuf {
+fn known_folder(id: &windows_sys::core::GUID) -> Option<PathBuf> {
     unsafe {
         let mut p: *mut u16 = null_mut();
-        if SHGetKnownFolderPath(&FOLDERID_Pictures, 0, null_mut(), &mut p) == 0 && !p.is_null() {
+        if SHGetKnownFolderPath(id, 0, null_mut(), &mut p) == 0 && !p.is_null() {
             let len = (0..).take_while(|&i| *p.add(i) != 0).count();
             let s = String::from_utf16_lossy(std::slice::from_raw_parts(p, len));
             CoTaskMemFree(p as _);
-            return PathBuf::from(s).join("Screenshots");
+            return Some(PathBuf::from(s));
         }
     }
-    PathBuf::from(std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into())).join("Pictures").join("Screenshots")
+    None
+}
+
+fn default_save_dir() -> PathBuf {
+    known_folder(&FOLDERID_Pictures)
+        .unwrap_or_else(|| PathBuf::from(std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into())).join("Pictures"))
+        .join("Screenshots")
 }
 
 pub fn default_save_dir_text() -> String {
@@ -336,14 +346,13 @@ pub fn default_base_name() -> String {
     }
 }
 
-/// Decide the file paths for saving `name` into every screenshot folder.
+/// Decide the file paths for saving `name`.`ext` into each of `dirs`.
 ///
 /// A picture may overwrite files it wrote itself (`own`), but never anyone else's: if the name is
 /// taken in any folder, a numbered variant is used in all of them so the copies stay in step.
 /// Returns the name actually used and one path per folder.
-pub fn plan_save(name: &str, own: &HashSet<PathBuf>) -> (String, Vec<PathBuf>) {
-    let dirs = save_dirs();
-    let paths_for = |n: &str| -> Vec<PathBuf> { dirs.iter().map(|d| d.join(format!("{n}.png"))).collect() };
+pub fn plan_save(name: &str, own: &HashSet<PathBuf>, dirs: &[PathBuf], ext: &str) -> (String, Vec<PathBuf>) {
+    let paths_for = |n: &str| -> Vec<PathBuf> { dirs.iter().map(|d| d.join(format!("{n}.{ext}"))).collect() };
     let free = |paths: &[PathBuf]| app(|a| paths.iter().all(|p| own.contains(p) || (!a.reserved.contains(p) && !p.exists())));
     let mut candidate = name.to_string();
     let mut n = 2;
@@ -374,14 +383,27 @@ pub fn saved_message(paths: &[PathBuf]) -> String {
     }
 }
 
-unsafe fn file_dialog(owner: HWND, suggested: Option<&str>) -> Option<PathBuf> {
+/// Every kind of picture Cropmark can open, as a file-dialog pattern and as a list.
+const OPENABLE: &[&str] = &["png", "jpg", "jpeg", "jpe", "jfif", "bmp", "gif", "tif", "tiff", "webp", "heic", "heif", "ico"];
+
+/// Show the Windows open or save dialog. `save` carries the suggested name and extension.
+unsafe fn file_dialog(owner: HWND, save: Option<(&str, &str)>, start_dir: Option<PathBuf>) -> Option<PathBuf> {
     let mut file = [0u16; 1024];
-    if let Some(name) = suggested {
-        copy_wide(&mut file, &format!("{name}.png"));
-    }
-    let filter: Vec<u16> = "PNG image (*.png)\0*.png\0\0".encode_utf16().collect();
-    let dir = wide(&save_dirs()[0].to_string_lossy());
-    let ext = wide("png");
+    let patterns = OPENABLE.iter().map(|e| format!("*.{e}")).collect::<Vec<_>>().join(";");
+    let (filter, ext) = match save {
+        Some((name, ext)) => {
+            copy_wide(&mut file, &format!("{name}.{ext}"));
+            // The type offered first is the one the picture is in now.
+            let png = "PNG image (*.png)\0*.png\0";
+            let jpeg = "JPEG image (*.jpg)\0*.jpg;*.jpeg\0";
+            let both = if ext == "jpg" { format!("{jpeg}{png}\0") } else { format!("{png}{jpeg}\0") };
+            (both, ext.to_string())
+        }
+        None => (format!("Pictures\0{patterns}\0All files (*.*)\0*.*\0\0"), String::new()),
+    };
+    let filter: Vec<u16> = filter.encode_utf16().collect();
+    let dir = wide(&start_dir.unwrap_or_else(|| save_dirs()[0].clone()).to_string_lossy());
+    let ext = wide(&ext);
     let mut ofn: OPENFILENAMEW = std::mem::zeroed();
     ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
     ofn.hwndOwner = owner;
@@ -389,8 +411,11 @@ unsafe fn file_dialog(owner: HWND, suggested: Option<&str>) -> Option<PathBuf> {
     ofn.lpstrFile = file.as_mut_ptr();
     ofn.nMaxFile = file.len() as u32;
     ofn.lpstrInitialDir = dir.as_ptr();
-    ofn.lpstrDefExt = ext.as_ptr();
-    let ok = if suggested.is_some() {
+    if save.is_some() {
+        // Without a default extension a typed name with none would be saved without one.
+        ofn.lpstrDefExt = ext.as_ptr();
+    }
+    let ok = if save.is_some() {
         ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
         GetSaveFileNameW(&mut ofn)
     } else {
@@ -404,10 +429,21 @@ unsafe fn file_dialog(owner: HWND, suggested: Option<&str>) -> Option<PathBuf> {
     Some(PathBuf::from(String::from_utf16_lossy(&file[..len])))
 }
 
-/// Ask where to save, then write. `Ok(None)` means the user cancelled.
-pub unsafe fn save_as(owner: HWND, img: &Image, name: &str) -> Result<Option<PathBuf>, String> {
-    let Some(path) = file_dialog(owner, Some(name)) else { return Ok(None) };
-    let bytes = encode_png(img, PngSpeed::Small)?;
+/// Ask which picture to open. Starts in the folder last opened from, or in Downloads, which
+/// is where pictures to edit usually come from.
+pub unsafe fn open_file_dialog(owner: HWND) -> Option<PathBuf> {
+    let start = app(|a| a.last_open_dir.clone()).or_else(|| known_folder(&FOLDERID_Downloads));
+    let picked = file_dialog(owner, None, start)?;
+    let dir = picked.parent().map(|d| d.to_path_buf());
+    app(|a| a.last_open_dir = dir);
+    Some(picked)
+}
+
+/// Ask where to save, then write in the format the chosen name asks for. This is the one way to
+/// replace an existing file, and Windows asks before it does. `Ok(None)` means cancelled.
+pub unsafe fn save_as(owner: HWND, img: &Image, name: &str, ext: &str, start_dir: Option<PathBuf>) -> Result<Option<PathBuf>, String> {
+    let Some(path) = file_dialog(owner, Some((name, ext)), start_dir) else { return Ok(None) };
+    let bytes = encode(img, Format::for_path(&path), PngSpeed::Small)?;
     std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
     Ok(Some(path))
 }
@@ -427,14 +463,24 @@ pub unsafe fn pick_folder(owner: HWND) -> Option<String> {
     path
 }
 
-unsafe fn open_file(path: &str) {
-    match std::fs::read(path).map_err(|e| e.to_string()).and_then(|b| decode_png(&b)) {
-        Ok(img) => {
-            // An opened file keeps its own name; saving writes a copy into the screenshot folders.
-            let name = Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(default_base_name);
-            editor_win::open(img, None, name, Vec::new());
-        }
-        Err(e) => notify("Could not open image", &format!("{path}\n{e}")),
+/// Open a picture file in the editor. Its edits are saved next to it, never over it.
+pub unsafe fn open_file(path: &Path) {
+    let loaded = std::fs::read(path).map_err(|e| e.to_string()).and_then(|bytes| cropmark::wic::load(&bytes));
+    match loaded {
+        Ok(img) => editor_win::open(editor_win::Picture::file(img, path.to_path_buf())),
+        Err(e) => notify("Could not open the picture", &format!("{}\n{e}", file_name_of(path))),
+    }
+}
+
+/// Open whatever picture is on the clipboard: an image copied in a browser or another program,
+/// or a picture file copied in Explorer.
+pub unsafe fn open_clipboard() {
+    let main = app(|a| a.main);
+    match clipboard::read(main) {
+        Ok(Some(clipboard::Pasted::File(path))) => open_file(&path),
+        Ok(Some(clipboard::Pasted::Picture(img))) => editor_win::open(editor_win::Picture::pasted(img, default_base_name())),
+        Ok(None) => toast_win::show("There is no picture on the clipboard"),
+        Err(e) => toast_win::show(&e),
     }
 }
 
@@ -521,7 +567,8 @@ unsafe fn show_tray_menu(main: HWND) {
     add(M_DELAYED, &format!("Capture screen in {delay} s"), &hk.delayed_fullscreen);
     add(M_OCR, "Copy text from screen", &hk.ocr);
     sep();
-    add(M_OPEN, "Open image…", "");
+    add(M_OPEN, "Open picture…", "");
+    add(M_OPEN_CLIPBOARD, "Open from clipboard", "");
     add(M_FOLDER, "Open screenshots folder", "");
     sep();
     add(M_SETTINGS, "Settings…", "");
@@ -553,10 +600,11 @@ unsafe fn show_tray_menu(main: HWND) {
         M_OCR => capture(Cmd::Ocr),
         M_SCROLL => capture(Cmd::Scroll),
         M_OPEN => {
-            if let Some(p) = file_dialog(main, None) {
-                open_file(&p.to_string_lossy());
+            if let Some(p) = open_file_dialog(main) {
+                open_file(&p);
             }
         }
+        M_OPEN_CLIPBOARD => open_clipboard(),
         M_FOLDER => open_folder(&save_dirs()[0].to_string_lossy()),
         M_SETTINGS => settings_win::open(),
         M_UPDATE => install_update(),
@@ -705,7 +753,7 @@ pub unsafe fn finish_capture(img: Image, screen_rect: RectI, is_area: bool) {
         (a.settings.after_capture.clone(), a.main)
     });
     let (name, paths) = if after.save_to_folder {
-        plan_save(&default_base_name(), &HashSet::new())
+        plan_save(&default_base_name(), &HashSet::new(), &save_dirs(), "png")
     } else {
         (default_base_name(), Vec::new())
     };
@@ -717,7 +765,7 @@ pub unsafe fn finish_capture(img: Image, screen_rect: RectI, is_area: bool) {
         submit_save(saver::Job { img: img.clone(), paths: paths.clone(), reply_to: 0, announce: !after.open_editor });
     }
     if after.open_editor {
-        editor_win::open(img, Some(screen_rect), name, paths);
+        editor_win::open(editor_win::Picture::capture(img, screen_rect, name, paths));
     } else if after.copy_to_clipboard && paths.is_empty() {
         toast_win::show("Copied to clipboard");
     }
@@ -1018,7 +1066,7 @@ unsafe fn run_queue(main: HWND) {
         let Some(q) = app(|a| if a.queue.is_empty() { None } else { Some(a.queue.remove(0)) }) else { break };
         match q {
             Queued::Cmd(c) => run_cmd(c),
-            Queued::Open(path) => open_file(&path),
+            Queued::Open(path) => open_file(Path::new(&path)),
             Queued::Settings => settings_win::open(),
             Queued::Install => do_install(),
             Queued::Uninstall => do_uninstall(null_mut()),
@@ -1255,6 +1303,7 @@ pub fn run() {
                 toast: null_mut(),
                 scroll: null_mut(),
                 last_area: None,
+                last_open_dir: None,
                 update: UpdateStatus::Unknown,
                 hotkey_errors: Vec::new(),
                 update_announced: None,
@@ -1274,6 +1323,8 @@ pub fn run() {
         }
         app(|a| a.hotkey_errors = failed);
         schedule_update_checks(main, check_updates_enabled, true);
+        // Registrations written by an older version are brought up to date.
+        install::refresh_registration();
         // The file an update replaced may still be in use by the copy that is just exiting.
         if !install::remove_previous_version() {
             SetTimer(main, TIMER_CLEANUP, 5000, None);

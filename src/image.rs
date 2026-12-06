@@ -108,6 +108,33 @@ impl Image {
     }
 }
 
+/// Turn a picture upright according to an EXIF orientation value (1 to 8). Phone cameras
+/// store pixels as the sensor saw them and record the needed turn instead of applying it.
+pub fn oriented(img: &Image, orientation: u16) -> Image {
+    let (w, h) = (img.w as usize, img.h as usize);
+    // For each output pixel, which input pixel it comes from.
+    let (ow, oh, src): (usize, usize, Box<dyn Fn(usize, usize) -> (usize, usize)>) = match orientation {
+        2 => (w, h, Box::new(move |x, y| (w - 1 - x, y))),
+        3 => (w, h, Box::new(move |x, y| (w - 1 - x, h - 1 - y))),
+        4 => (w, h, Box::new(move |x, y| (x, h - 1 - y))),
+        5 => (h, w, Box::new(|x, y| (y, x))),
+        6 => (h, w, Box::new(move |x, y| (y, h - 1 - x))),
+        7 => (h, w, Box::new(move |x, y| (w - 1 - y, h - 1 - x))),
+        8 => (h, w, Box::new(move |x, y| (w - 1 - y, x))),
+        _ => return img.clone(),
+    };
+    let mut out = Image::new(ow as u32, oh as u32);
+    for y in 0..oh {
+        for x in 0..ow {
+            let (sx, sy) = src(x, y);
+            let s = (sy * w + sx) * 4;
+            let d = (y * ow + x) * 4;
+            out.data[d..d + 4].copy_from_slice(&img.data[s..s + 4]);
+        }
+    }
+    out
+}
+
 /// Blur the pixels inside `r` in place. Three box passes approximate a gaussian.
 pub fn blur_rect(img: &mut Image, r: RectI, radius: u32) {
     let r = r.intersect(&img.rect());
@@ -378,6 +405,35 @@ mod tests {
             }
         }
         img
+    }
+
+    /// 3 x 2 picture whose pixels are numbered 0..6 in reading order (in the blue channel).
+    fn numbered() -> Image {
+        let mut img = Image::new(3, 2);
+        for i in 0..6 {
+            img.data[i * 4..i * 4 + 4].copy_from_slice(&[i as u8, 0, 0, 255]);
+        }
+        img
+    }
+
+    fn layout(img: &Image) -> Vec<Vec<u8>> {
+        (0..img.h).map(|y| (0..img.w).map(|x| img.pixel(x as i32, y as i32).unwrap().b).collect()).collect()
+    }
+
+    #[test]
+    fn every_exif_orientation_turns_the_picture_upright() {
+        // Stored:  0 1 2
+        //          3 4 5
+        let img = numbered();
+        assert_eq!(layout(&oriented(&img, 1)), vec![vec![0, 1, 2], vec![3, 4, 5]]);
+        assert_eq!(layout(&oriented(&img, 2)), vec![vec![2, 1, 0], vec![5, 4, 3]], "mirrored");
+        assert_eq!(layout(&oriented(&img, 3)), vec![vec![5, 4, 3], vec![2, 1, 0]], "upside down");
+        assert_eq!(layout(&oriented(&img, 4)), vec![vec![3, 4, 5], vec![0, 1, 2]], "flipped");
+        assert_eq!(layout(&oriented(&img, 5)), vec![vec![0, 3], vec![1, 4], vec![2, 5]], "transposed");
+        assert_eq!(layout(&oriented(&img, 6)), vec![vec![3, 0], vec![4, 1], vec![5, 2]], "turned clockwise");
+        assert_eq!(layout(&oriented(&img, 7)), vec![vec![5, 2], vec![4, 1], vec![3, 0]], "transverse");
+        assert_eq!(layout(&oriented(&img, 8)), vec![vec![2, 5], vec![1, 4], vec![0, 3]], "turned anticlockwise");
+        assert_eq!(layout(&oriented(&img, 0)), layout(&img), "unknown values change nothing");
     }
 
     #[test]

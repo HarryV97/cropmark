@@ -1,4 +1,4 @@
-//! Clipboard output.
+//! Clipboard output, and reading pictures back in.
 //!
 //! An image goes on the clipboard in two formats: a DIB, which every Windows program reads, and
 //! PNG, which browsers and chat apps prefer. The DIB is a plain copy and is written immediately.
@@ -6,20 +6,24 @@
 //! (delayed rendering). That keeps "Esc to copy and close" instant even for a 4K capture.
 
 use super::util::wide;
-use cropmark::encode::{encode_png, PngSpeed};
+use cropmark::encode::{decode_png, encode_png, PngSpeed};
 use cropmark::image::Image;
+use cropmark::imagefile::{decode_dib, encode_dib};
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::ptr::null_mut;
 use windows_sys::Win32::Foundation::{GlobalFree, HWND};
-use windows_sys::Win32::Graphics::Gdi::BITMAPINFOHEADER;
 use windows_sys::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+    RegisterClipboardFormatW, SetClipboardData,
 };
-use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE};
+use windows_sys::Win32::UI::Shell::{DragQueryFileW, HDROP};
 use windows_sys::Win32::System::Threading::Sleep;
 
 const CF_DIB: u32 = 8;
 const CF_UNICODETEXT: u32 = 13;
+const CF_HDROP: u32 = 15;
 
 thread_local! {
     /// The image whose PNG form has been promised to the clipboard.
@@ -57,29 +61,6 @@ unsafe fn global_from(bytes: &[u8]) -> *mut std::ffi::c_void {
     h
 }
 
-fn dib_bytes(img: &Image) -> Vec<u8> {
-    let header_len = std::mem::size_of::<BITMAPINFOHEADER>();
-    let row = img.w as usize * 4;
-    let mut out = vec![0u8; header_len + row * img.h as usize];
-    let mut bih: BITMAPINFOHEADER = unsafe { std::mem::zeroed() };
-    bih.biSize = header_len as u32;
-    bih.biWidth = img.w as i32;
-    bih.biHeight = img.h as i32;
-    bih.biPlanes = 1;
-    bih.biBitCount = 32;
-    bih.biSizeImage = (row * img.h as usize) as u32;
-    unsafe {
-        std::ptr::copy_nonoverlapping(&bih as *const _ as *const u8, out.as_mut_ptr(), header_len);
-    }
-    // Clipboard DIBs are bottom-up.
-    for y in 0..img.h as usize {
-        let src = (img.h as usize - 1 - y) * row;
-        let dst = header_len + y * row;
-        out[dst..dst + row].copy_from_slice(&img.data[src..src + row]);
-    }
-    out
-}
-
 /// Put `img` on the clipboard. `owner` must be the window that handles [`render_format`].
 pub fn set_image(owner: HWND, img: Image) -> bool {
     unsafe {
@@ -88,7 +69,7 @@ pub fn set_image(owner: HWND, img: Image) -> bool {
         }
         // Emptying notifies the previous owner (possibly us), which drops any earlier promise.
         EmptyClipboard();
-        let h = global_from(&dib_bytes(&img));
+        let h = global_from(&encode_dib(&img));
         let ok = !h.is_null() && !SetClipboardData(CF_DIB, h).is_null();
         if !ok && !h.is_null() {
             GlobalFree(h);
@@ -148,4 +129,63 @@ pub fn render_all(owner: HWND) {
 /// WM_DESTROYCLIPBOARD: someone else replaced the clipboard contents.
 pub fn forget() {
     PROMISED.with(|p| *p.borrow_mut() = None);
+}
+
+/// Something on the clipboard that can be opened in the editor.
+pub enum Pasted {
+    /// A picture, e.g. from a browser's "Copy image".
+    Picture(Image),
+    /// A file copied in Explorer.
+    File(PathBuf),
+}
+
+/// Copy the contents of a clipboard handle out while the clipboard is open.
+unsafe fn handle_bytes(format: u32) -> Option<Vec<u8>> {
+    let h = GetClipboardData(format);
+    if h.is_null() {
+        return None;
+    }
+    let p = GlobalLock(h) as *const u8;
+    if p.is_null() {
+        return None;
+    }
+    let bytes = std::slice::from_raw_parts(p, GlobalSize(h)).to_vec();
+    GlobalUnlock(h);
+    Some(bytes)
+}
+
+/// Read what can be opened from the clipboard. `Ok(None)` means there is nothing suitable.
+pub fn read(owner: HWND) -> Result<Option<Pasted>, String> {
+    unsafe {
+        if !open(owner) {
+            return Err("The clipboard is busy, try again".into());
+        }
+        let result = (|| {
+            if IsClipboardFormatAvailable(CF_HDROP) != 0 {
+                let h = GetClipboardData(CF_HDROP);
+                if !h.is_null() {
+                    let mut buf = [0u16; 1024];
+                    let n = DragQueryFileW(h as HDROP, 0, buf.as_mut_ptr(), buf.len() as u32) as usize;
+                    if n > 0 {
+                        return Ok(Some(Pasted::File(PathBuf::from(String::from_utf16_lossy(&buf[..n])))));
+                    }
+                }
+            }
+            // PNG first: it keeps transparency, which the plain bitmap usually loses.
+            let png = png_format();
+            if IsClipboardFormatAvailable(png) != 0 {
+                if let Some(bytes) = handle_bytes(png) {
+                    return decode_png(&bytes).map(|img| Some(Pasted::Picture(img)));
+                }
+            }
+            if IsClipboardFormatAvailable(CF_DIB) != 0 {
+                if let Some(bytes) = handle_bytes(CF_DIB) {
+                    return decode_dib(&bytes).map(|img| Some(Pasted::Picture(img)));
+                }
+            }
+            Ok(None)
+        })();
+        CloseClipboard();
+        result
+    }
 }

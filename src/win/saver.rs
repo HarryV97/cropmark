@@ -5,7 +5,8 @@
 //! A single queue also keeps writes in order: if a capture is auto-saved and then saved again
 //! with edits a moment later, the edited version is guaranteed to be the one left on disk.
 
-use cropmark::encode::{encode_png, PngSpeed};
+use cropmark::encode::PngSpeed;
+use cropmark::imagefile::{encode, Format};
 use cropmark::image::Image;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Sender};
@@ -36,7 +37,9 @@ pub struct Saver {
 }
 
 fn write_all(job: &Job) -> Vec<String> {
-    let bytes = match encode_png(&job.img, PngSpeed::Small) {
+    // All copies of one save share a name and so an extension; the first decides the format.
+    let format = job.paths.first().map_or(Format::Png, |p| Format::for_path(p));
+    let bytes = match encode(&job.img, format, PngSpeed::Small) {
         Ok(b) => b,
         Err(e) => return vec![e],
     };
@@ -48,7 +51,9 @@ fn write_all(job: &Job) -> Vec<String> {
             }
             // Write beside the target and rename, so a crash or a full disk never leaves a
             // half-written picture under the real name.
-            let tmp = path.with_extension("png.part");
+            let mut tmp = path.clone().into_os_string();
+            tmp.push(".part");
+            let tmp = PathBuf::from(tmp);
             std::fs::write(&tmp, &bytes)?;
             std::fs::rename(&tmp, path)
         })();

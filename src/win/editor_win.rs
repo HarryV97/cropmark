@@ -2,8 +2,8 @@
 
 use super::util::{drop_state, key_from_vk, lparam_xy, mods, set_state, state, wide, Surface};
 use super::{
-    app, capture, clipboard, pin, plan_save, save_as, save_hint, saved_message, saver, start_ocr, submit_save, toast_win,
-    APP_NAME,
+    app, capture, clipboard, open_clipboard, open_file, open_file_dialog, pin, plan_save, save_as, save_dirs, save_hint,
+    saved_message, saver, start_ocr, submit_save, toast_win, APP_NAME,
 };
 use cropmark::editor::{Action, Editor};
 use cropmark::geom::RectI;
@@ -23,6 +23,7 @@ use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
+use windows_sys::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 const CLASS: &str = "CropmarkEditor";
@@ -41,8 +42,41 @@ struct EditorState {
     origin: Option<RectI>,
     /// Files this picture has been written to. It may overwrite these, and only these.
     own_paths: HashSet<PathBuf>,
+    /// For a picture opened from a file: the folder it came from, where its saves go.
+    /// `None` means the screenshot folders.
+    save_dir: Option<PathBuf>,
+    /// A picture waiting to take this one's place once unsaved edits are dealt with.
+    pending: Option<Picture>,
     /// Title last given to the window, to avoid setting it on every mouse move.
     title: String,
+}
+
+/// Something to show in the editor.
+pub struct Picture {
+    pub img: Image,
+    /// Screen rectangle a capture came from; places the window and pinned copies.
+    pub near: Option<RectI>,
+    /// File name without extension.
+    pub name: String,
+    /// Files it has already been written to (an automatic save of a capture).
+    pub saved_to: Vec<PathBuf>,
+    /// The file it was opened from, if any. Saves then go next to it, never over it.
+    pub opened_from: Option<PathBuf>,
+}
+
+impl Picture {
+    pub fn capture(img: Image, near: RectI, name: String, saved_to: Vec<PathBuf>) -> Picture {
+        Picture { img, near: Some(near), name, saved_to, opened_from: None }
+    }
+
+    pub fn file(img: Image, path: PathBuf) -> Picture {
+        let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        Picture { img, near: None, name, saved_to: Vec::new(), opened_from: Some(path) }
+    }
+
+    pub fn pasted(img: Image, name: String) -> Picture {
+        Picture { img, near: None, name, saved_to: Vec::new(), opened_from: None }
+    }
 }
 
 pub unsafe fn register(hinst: HINSTANCE, icon_big: HICON, icon_small: HICON) {
@@ -69,14 +103,38 @@ unsafe fn placement(img: &Image, mon: &capture::MonitorInfo) -> (i32, i32, i32, 
 }
 
 /// Copy the user's current preferences into an editor.
-fn configure(ed: &mut Editor) {
+fn configure(ed: &mut Editor, save_dir: Option<&PathBuf>) {
     let (wheel_zooms, esc_copies, on_close, after_copy) =
         app(|a| (a.settings.wheel_zooms, a.settings.esc_copies, a.settings.on_close_edited, a.settings.after_copy));
     ed.wheel_zooms = wheel_zooms;
     ed.esc_copies = esc_copies;
     ed.on_close = on_close;
     ed.after_copy = after_copy;
-    ed.set_save_hint(save_hint());
+    ed.set_save_hint(match save_dir {
+        Some(dir) => dir.to_string_lossy().into_owned(),
+        None => save_hint(),
+    });
+}
+
+/// Put `pic` into an editor, replacing whatever it showed.
+fn install_picture(st: &mut EditorState, pic: Picture) {
+    let save_dir = pic.opened_from.as_ref().and_then(|p| p.parent().map(|d| d.to_path_buf()));
+    st.ed.set_image(pic.img);
+    match &pic.opened_from {
+        Some(path) => {
+            st.ed.set_opened_file(&pic.name);
+            st.ed.set_extension(cropmark::imagefile::save_extension_for(path));
+        }
+        None => st.ed.set_name(pic.name),
+    }
+    configure(&mut st.ed, save_dir.as_ref());
+    if !pic.saved_to.is_empty() {
+        st.ed.mark_saved();
+    }
+    st.origin = pic.near;
+    st.own_paths = pic.saved_to.into_iter().collect();
+    st.save_dir = save_dir;
+    st.pending = None;
 }
 
 /// Settings changed while an editor is open.
@@ -86,50 +144,48 @@ pub unsafe fn apply_settings(hwnd: HWND) {
     }
     if let Some(cell) = state::<EditorState>(hwnd) {
         if let Ok(mut st) = cell.try_borrow_mut() {
-            configure(&mut st.ed);
+            let st = &mut *st;
+            configure(&mut st.ed, st.save_dir.as_ref());
         }
     }
 }
 
-/// Show `img` in the editor, reusing the existing window if there is one.
-///
-/// `near` is the screen rectangle the capture came from, if any. `name` is the picture's file
-/// name without extension, and `saved_to` lists the files it has already been written to.
-pub unsafe fn open(img: Image, near: Option<RectI>, name: String, saved_to: Vec<PathBuf>) {
-    let (existing, hinst, fonts) = app(|a| (a.editor, a.hinst, a.fonts.clone()));
-    let anchor = near.map(|r| (r.x + r.w / 2, r.y + r.h / 2)).unwrap_or_else(capture::cursor_pos);
-    let mon = capture::monitor_at(anchor.0, anchor.1);
-    let (x, y, w, h) = placement(&img, &mon);
-    let auto_saved = !saved_to.is_empty();
-    let own_paths: HashSet<PathBuf> = saved_to.into_iter().collect();
+/// Window position and size for showing `pic`.
+unsafe fn place_for(pic: &Picture) -> (i32, i32, i32, i32) {
+    let anchor = pic.near.map(|r| (r.x + r.w / 2, r.y + r.h / 2)).unwrap_or_else(capture::cursor_pos);
+    placement(&pic.img, &capture::monitor_at(anchor.0, anchor.1))
+}
 
+/// Show a picture in the editor, reusing the existing window if there is one.
+///
+/// If the open picture has unsaved edits, it first gets the same say it would get on closing
+/// (asking, saving or dropping them, as the user has chosen); the new picture only loads once
+/// that is settled, and not at all if the user decides to keep editing.
+pub unsafe fn open(pic: Picture) {
+    let (existing, hinst, fonts) = app(|a| (a.editor, a.hinst, a.fonts.clone()));
     if !existing.is_null() {
         if let Some(cell) = state::<EditorState>(existing) {
-            if let Ok(mut st) = cell.try_borrow_mut() {
-                st.ed.set_image(img);
-                st.ed.set_name(name);
-                configure(&mut st.ed);
-                if auto_saved {
-                    st.ed.mark_saved();
-                }
-                st.origin = near;
-                st.own_paths = own_paths;
+            match cell.try_borrow_mut() {
+                Ok(mut st) => st.pending = Some(pic),
+                Err(_) => return,
             }
-            sync_title(existing, cell);
+            // Bring the editor forward first, so a question about unsaved edits is seen.
+            if IsIconic(existing) != 0 {
+                ShowWindow(existing, SW_RESTORE);
+            }
+            SetForegroundWindow(existing);
+            with_editor(existing, cell, |ed| ed.request_replace());
+            return;
         }
-        if IsIconic(existing) != 0 {
-            ShowWindow(existing, SW_RESTORE);
-        }
-        if IsZoomed(existing) == 0 {
-            SetWindowPos(existing, null_mut(), x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
-        }
-        InvalidateRect(existing, null(), 0);
-        SetForegroundWindow(existing);
-        return;
     }
 
+    let (x, y, w, h) = place_for(&pic);
+    let mon_scale = {
+        let anchor = pic.near.map(|r| (r.x + r.w / 2, r.y + r.h / 2)).unwrap_or_else(capture::cursor_pos);
+        capture::monitor_at(anchor.0, anchor.1).scale
+    };
     let hwnd = CreateWindowExW(
-        0,
+        WS_EX_ACCEPTFILES,
         wide(CLASS).as_ptr(),
         wide(APP_NAME).as_ptr(),
         WS_OVERLAPPEDWINDOW,
@@ -148,14 +204,22 @@ pub unsafe fn open(img: Image, near: Option<RectI>, name: String, saved_to: Vec<
     // Match the title bar to the dark interface. Harmless where unsupported.
     let dark: i32 = 1;
     DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE as _, &dark as *const _ as *const c_void, 4);
+    // Pictures dragged in from Explorer or a browser open in the editor.
+    DragAcceptFiles(hwnd, 1);
 
-    let mut ed = Editor::new(img, fonts, mon.scale);
-    ed.set_name(name);
-    configure(&mut ed);
-    if auto_saved {
-        ed.mark_saved();
-    }
-    set_state(hwnd, EditorState { ed, surf: None, tracking: false, high_surrogate: None, origin: near, own_paths, title: String::new() });
+    let mut st = EditorState {
+        ed: Editor::new(Image::new(1, 1), fonts, mon_scale),
+        surf: None,
+        tracking: false,
+        high_surrogate: None,
+        origin: None,
+        own_paths: HashSet::new(),
+        save_dir: None,
+        pending: None,
+        title: String::new(),
+    };
+    install_picture(&mut st, pic);
+    set_state(hwnd, st);
     app(|a| a.editor = hwnd);
     if let Some(cell) = state::<EditorState>(hwnd) {
         sync_title(hwnd, cell);
@@ -163,6 +227,27 @@ pub unsafe fn open(img: Image, near: Option<RectI>, name: String, saved_to: Vec<
     ShowWindow(hwnd, SW_SHOW);
     SetForegroundWindow(hwnd);
     // Make sure typing goes to the editor even when it opens straight after the capture overlay.
+    SetFocus(hwnd);
+}
+
+/// The editor has settled any unsaved edits: show the picture that was waiting.
+unsafe fn load_pending(hwnd: HWND, cell: &RefCell<EditorState>) {
+    let place = {
+        let Ok(mut st) = cell.try_borrow_mut() else { return };
+        let Some(pic) = st.pending.take() else { return };
+        let place = place_for(&pic);
+        install_picture(&mut st, pic);
+        place
+    };
+    if IsIconic(hwnd) != 0 {
+        ShowWindow(hwnd, SW_RESTORE);
+    }
+    if IsZoomed(hwnd) == 0 {
+        let (x, y, w, h) = place;
+        SetWindowPos(hwnd, null_mut(), x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    InvalidateRect(hwnd, null(), 0);
+    SetForegroundWindow(hwnd);
     SetFocus(hwnd);
 }
 
@@ -282,8 +367,15 @@ unsafe fn run_actions(hwnd: HWND, cell: &RefCell<EditorState>, actions: Vec<Acti
                 clipboard::set_text(main, &text);
             }
             Action::Save { img, name } => {
-                let own = cell.try_borrow().map(|st| st.own_paths.clone()).unwrap_or_default();
-                let (final_name, paths) = plan_save(&name, &own);
+                let (own, dirs, ext) = match cell.try_borrow() {
+                    Ok(st) => (
+                        st.own_paths.clone(),
+                        st.save_dir.clone().map_or_else(save_dirs, |d| vec![d]),
+                        st.ed.extension().to_string(),
+                    ),
+                    Err(_) => continue,
+                };
+                let (final_name, paths) = plan_save(&name, &own, &dirs, &ext);
                 if let Ok(mut st) = cell.try_borrow_mut() {
                     st.own_paths.extend(paths.iter().cloned());
                     if final_name != name {
@@ -293,7 +385,9 @@ unsafe fn run_actions(hwnd: HWND, cell: &RefCell<EditorState>, actions: Vec<Acti
                 // If the editor is about to close, the confirmation appears on screen instead.
                 submit_save(saver::Job { img, paths, reply_to: hwnd as isize, announce: true });
             }
-            Action::SaveAs { img, name } => match save_as(hwnd, &img, &name) {
+            Action::SaveAs { img, name } => {
+                let (ext, dir) = cell.try_borrow().map(|st| (st.ed.extension().to_string(), st.save_dir.clone())).unwrap_or_default();
+                match save_as(hwnd, &img, &name, &ext, dir) {
                 Ok(Some(path)) => {
                     if let Ok(mut st) = cell.try_borrow_mut() {
                         st.ed.mark_saved();
@@ -302,7 +396,8 @@ unsafe fn run_actions(hwnd: HWND, cell: &RefCell<EditorState>, actions: Vec<Acti
                 }
                 Ok(None) => {}
                 Err(e) => show_toast(hwnd, cell, format!("Save failed: {e}")),
-            },
+                }
+            }
             Action::Ocr(img) => {
                 show_toast(hwnd, cell, "Reading text…".into());
                 start_ocr(img);
@@ -323,6 +418,14 @@ unsafe fn run_actions(hwnd: HWND, cell: &RefCell<EditorState>, actions: Vec<Acti
             }
             Action::Close => close = true,
             Action::Minimise => minimise = true,
+            Action::Proceed => load_pending(hwnd, cell),
+            // Both end up in `open`, which asks about unsaved edits before replacing anything.
+            Action::OpenFile => {
+                if let Some(path) = open_file_dialog(hwnd) {
+                    open_file(&path);
+                }
+            }
+            Action::OpenClipboard => open_clipboard(),
             Action::Timer(ms) => {
                 SetTimer(hwnd, TIMER_TICK, ms, None);
             }
@@ -370,6 +473,16 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> 
         WM_ERASEBKGND => 1,
         WM_SIZE => {
             InvalidateRect(hwnd, null(), 0);
+            0
+        }
+        WM_DROPFILES => {
+            let drop = wp as HDROP;
+            let mut buf = [0u16; 1024];
+            let n = DragQueryFileW(drop, 0, buf.as_mut_ptr(), buf.len() as u32) as usize;
+            DragFinish(drop);
+            if n > 0 {
+                open_file(&PathBuf::from(String::from_utf16_lossy(&buf[..n])));
+            }
             0
         }
         WM_CLOSE => {
