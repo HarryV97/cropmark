@@ -1,0 +1,6 @@
+status: success
+commit: 3890ecafd1fc495e12b410e07a024702b97104db
+run: https://github.com/HarryV97/cropmark/actions/runs/47697761185
+rustc 1.100.1 (20ddd0171 2026-11-25)
+fe8b8f1ad121ab770c8958a230ace8b89bbcc086e722cfa0c052ad6c407278e5 *ci-output/cropmark.exe
+-rwxr-xr-x 1 runneradmin 197121 1582080 Dec  6 20:31 ci-output/cropmark.exe

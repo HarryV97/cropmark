@@ -1,0 +1,316 @@
+    Updating crates.io index
+ Downloading crates ...
+  Downloaded proc-macro2 v1.0.107
+  Downloaded arrayref v0.3.9
+  Downloaded adler2 v2.0.1
+  Downloaded windows-interface v0.58.0
+  Downloaded core_maths v0.1.1
+  Downloaded strict-num v0.1.1
+  Downloaded rustc_version v0.4.1
+  Downloaded vswhom-sys v0.1.3
+  Downloaded cfg-if v1.0.5
+  Downloaded foldhash v0.1.5
+  Downloaded windows-implement v0.58.0
+  Downloaded windows-strings v0.1.0
+  Downloaded serde_spanned v1.1.3
+  Downloaded vswhom v0.1.0
+  Downloaded windows-targets v0.52.6
+  Downloaded fdeflate v0.3.7
+  Downloaded shlex v2.0.1
+  Downloaded windows-result v0.2.0
+  Downloaded equivalent v1.0.3
+  Downloaded toml_datetime v1.1.3+spec-1.1.0
+  Downloaded zmij v1.0.23
+  Downloaded quote v1.0.47
+  Downloaded simd-adler32 v0.3.10
+  Downloaded arrayvec v0.7.8
+  Downloaded bitflags v1.3.2
+  Downloaded itoa v1.0.19
+  Downloaded find-msvc-tools v0.1.15
+  Downloaded toml_writer v1.2.0+spec-1.1.0
+  Downloaded windows-core v0.58.0
+  Downloaded semver v1.0.28
+  Downloaded tiny-skia-path v0.11.4
+  Downloaded winreg v0.56.0
+  Downloaded unicode-ident v1.0.27
+  Downloaded toml_parser v1.1.7+spec-1.1.0
+  Downloaded embed-resource v3.0.12
+  Downloaded serde_derive v1.0.229
+  Downloaded crc32fast v1.5.6
+  Downloaded bytemuck v1.25.2
+  Downloaded log v0.4.35
+  Downloaded serde_core v1.0.229
+  Downloaded toml v1.2.3+spec-1.1.0
+  Downloaded jpeg-encoder v0.6.1
+  Downloaded miniz_oxide v0.8.9
+  Downloaded allocator-api2 v0.2.22
+  Downloaded miniz_oxide v0.9.1
+  Downloaded serde v1.0.229
+  Downloaded flate2 v1.1.11
+  Downloaded indexmap v2.14.2
+  Downloaded memchr v2.8.3
+  Downloaded png v0.17.16
+  Downloaded fontdue v0.9.5
+  Downloaded cc v1.11.3
+  Downloaded hashbrown v0.15.5
+  Downloaded hashbrown v0.17.2
+  Downloaded serde_json v1.0.154
+  Downloaded libm v0.2.16
+  Downloaded syn v2.0.119
+  Downloaded winnow v1.0.5
+  Downloaded tiny-skia v0.11.4
+  Downloaded ttf-parser v0.25.1
+  Downloaded zlib-rs v0.6.9
+  Downloaded syn v3.0.10
+  Downloaded windows_x86_64_msvc v0.52.6
+  Downloaded libc v0.2.191
+  Downloaded windows-sys v0.59.0
+  Downloaded windows v0.58.0
+   Compiling windows_x86_64_msvc v0.52.6
+   Compiling proc-macro2 v1.0.107
+   Compiling unicode-ident v1.0.27
+   Compiling quote v1.0.47
+   Compiling find-msvc-tools v0.1.15
+   Compiling shlex v2.0.1
+   Compiling windows-targets v0.52.6
+   Compiling cfg-if v1.0.5
+   Compiling serde_core v1.0.229
+   Compiling cc v1.11.3
+   Compiling libc v0.2.191
+   Compiling libm v0.2.16
+   Compiling simd-adler32 v0.3.10
+   Compiling winnow v1.0.5
+   Compiling syn v2.0.119
+   Compiling toml_parser v1.1.7+spec-1.1.0
+   Compiling toml_datetime v1.1.3+spec-1.1.0
+   Compiling serde_spanned v1.1.3
+   Compiling windows-sys v0.59.0
+   Compiling toml_writer v1.2.0+spec-1.1.0
+   Compiling semver v1.0.28
+   Compiling adler2 v2.0.1
+   Compiling crc32fast v1.5.6
+   Compiling rustc_version v0.4.1
+   Compiling winreg v0.56.0
+   Compiling toml v1.2.3+spec-1.1.0
+   Compiling vswhom-sys v0.1.3
+   Compiling windows-result v0.2.0
+   Compiling zmij v1.0.23
+   Compiling windows-strings v0.1.0
+   Compiling vswhom v0.1.0
+   Compiling embed-resource v3.0.12
+   Compiling core_maths v0.1.1
+   Compiling miniz_oxide v0.9.1
+   Compiling syn v3.0.10
+   Compiling bytemuck v1.25.2
+   Compiling allocator-api2 v0.2.22
+   Compiling foldhash v0.1.5
+   Compiling arrayref v0.3.9
+   Compiling serde_json v1.0.154
+   Compiling strict-num v0.1.1
+   Compiling serde v1.0.229
+   Compiling equivalent v1.0.3
+   Compiling hashbrown v0.15.5
+   Compiling tiny-skia-path v0.11.4
+   Compiling flate2 v1.1.11
+   Compiling cropmark v0.7.1 (D:\a\cropmark\cropmark)
+   Compiling ttf-parser v0.25.1
+   Compiling miniz_oxide v0.8.9
+   Compiling fdeflate v0.3.7
+   Compiling memchr v2.8.3
+   Compiling log v0.4.35
+   Compiling arrayvec v0.7.8
+   Compiling itoa v1.0.19
+   Compiling bitflags v1.3.2
+   Compiling png v0.17.16
+   Compiling tiny-skia v0.11.4
+   Compiling fontdue v0.9.5
+   Compiling serde_derive v1.0.229
+   Compiling jpeg-encoder v0.6.1
+   Compiling windows-implement v0.58.0
+   Compiling windows-interface v0.58.0
+   Compiling windows-core v0.58.0
+   Compiling windows v0.58.0
+    Finished `test` profile [optimized + debuginfo] target(s) in 2m 28s
+     Running unittests src\lib.rs (target\debug\build\cropmark/c58a9daaaffb386e\out\cropmark-c58a9daaaffb386e.exe)
+
+running 82 tests
+test color::tests::contrast_extremes ... ok
+test color::tests::hex_formatting ... ok
+test doc::tests::dragging_a_corner_past_its_opposite_keeps_the_rect_normalised ... ok
+test doc::tests::edge_handles_move_one_axis ... ok
+test doc::tests::measure_label_formats ... ok
+test doc::tests::export_applies_crop ... ok
+test encode::tests::png_round_trip_keeps_alpha ... ok
+test encode::tests::png_round_trip_opaque ... ok
+test geom::tests::inclusive_corners_cover_both_pixels ... ok
+test geom::tests::intersect_of_disjoint_rects_is_empty ... ok
+test geom::tests::rect_from_points_is_normalised ... ok
+test geom::tests::segment_distance ... ok
+test image::tests::blit_scaled_identity_copies_pixels ... ok
+test image::tests::blit_scaled_zoom_in_repeats_pixels ... ok
+test image::tests::blit_scaled_zoom_out_averages ... ok
+test image::tests::blur_of_flat_colour_is_unchanged ... ok
+test image::tests::blur_only_touches_its_rect ... ok
+test image::tests::crop_clips_to_bounds ... ok
+test image::tests::every_exif_orientation_turns_the_picture_upright ... ok
+test image::tests::pixelate_makes_uniform_blocks ... ok
+test image::tests::rgba_round_trip_swaps_channels ... ok
+test image::tests::upscale_doubles_size_and_blends_between_pixels ... ok
+test imagefile::tests::a_dib_round_trips ... ok
+test imagefile::tests::dibs_from_other_programs_are_read ... ok
+test imagefile::tests::files_without_a_usable_orientation_count_as_upright ... ok
+test imagefile::tests::formats_follow_the_extension ... ok
+test doc::tests::spotlight_darkens_outside_only ... ok
+test imagefile::tests::png_and_jpeg_are_told_apart ... ok
+test imagefile::tests::the_orientation_is_found_in_either_byte_order ... ok
+test imagefile::tests::unreadable_dibs_are_refused_not_misread ... ok
+test imagefile::tests::jpeg_output_is_a_complete_file_without_a_rotation_tag ... ok
+test doc::tests::rect_hit_is_border_only ... ok
+test doc::tests::flatten_leaves_base_untouched_and_draws_items ... ok
+test overlay::tests::drag_selects_normalised_rect ... ok
+test overlay::tests::incremental_render_matches_full_render ... ok
+test overlay::tests::enter_without_selection_takes_the_monitor ... ok
+test settings::tests::a_choice_made_in_version_2_is_respected ... ok
+test settings::tests::after_copy_reads_either_spelling_and_defaults_to_close ... ok
+test settings::tests::hotkey_names_round_trip_through_the_parser ... ok
+test settings::tests::keys_that_would_hijack_typing_are_refused ... ok
+test settings::tests::parses_common_hotkeys ... ok
+test settings::tests::partial_settings_file_keeps_defaults ... ok
+test settings::tests::rejects_empty_and_garbage ... ok
+test settings::tests::settings_round_trip ... ok
+test settings::tests::unreadable_files_fall_back_to_defaults ... ok
+test settings::tests::version_1_files_are_upgraded ... ok
+test sha256::tests::every_length_around_the_block_boundaries_is_handled ... ok
+test overlay::tests::shift_makes_a_square ... ok
+test sha256::tests::matches_the_published_test_vectors ... ok
+test stitch::tests::a_blank_page_gives_no_false_match ... ok
+test stitch::tests::a_frame_that_did_not_move_adds_nothing ... ok
+test stitch::tests::a_blinking_caret_does_not_break_the_match ... ok
+test stitch::tests::a_hint_resolves_repeating_content ... ok
+test stitch::tests::a_single_frame_is_returned_untouched ... ok
+test stitch::tests::a_scrollbar_inside_the_frame_is_trimmed_off ... ok
+test stitch::tests::content_that_reaches_the_right_edge_is_not_trimmed ... ok
+test stitch::tests::fixed_header_and_footer_are_kept_once ... ok
+test stitch::tests::plain_scrolling_reproduces_the_page ... ok
+test stitch::tests::the_height_limit_is_respected ... ok
+test stitch::tests::uneven_steps_are_measured_not_assumed ... ok
+test textfield::tests::an_arrow_key_keeps_the_suggestion_and_lets_it_be_extended ... ok
+test textfield::tests::backspace_on_a_selected_suggestion_clears_it ... ok
+test textfield::tests::editing_keys_work_mid_text_and_on_multibyte_characters ... ok
+test textfield::tests::file_names_are_made_safe_for_windows ... ok
+test textfield::tests::typing_into_a_fresh_field_replaces_the_suggestion ... ok
+test stitch::tests::unrelated_content_is_reported_as_lost_and_keeps_what_it_had ... ok
+test update::tests::a_build_published_during_the_download_is_picked_up_on_the_next_attempt ... ok
+test update::tests::a_dropped_connection_is_retried ... ok
+test update::tests::a_file_that_never_matches_is_refused ... ok
+test update::tests::a_network_that_stays_down_is_reported_as_such ... ok
+test update::tests::a_published_build_is_downloaded_and_verified ... ok
+test update::tests::an_error_page_is_recognised_as_not_the_program ... ok
+test update::tests::higher_versions_are_newer_and_lower_ones_are_not ... ok
+test update::tests::information_from_an_earlier_check_is_never_relied_on ... ok
+test update::tests::manifests_are_parsed_and_untrusted_links_dropped ... ok
+test update::tests::nothing_is_downloaded_when_the_newest_build_is_already_running ... ok
+test update::tests::only_real_programs_pass_the_program_check ... ok
+test update::tests::releases_without_a_file_address_use_the_default_one ... ok
+test update::tests::the_same_version_is_newer_only_with_a_higher_build ... ok
+test update::tests::without_a_checksum_nothing_is_downloaded ... ok
+test overlay::tests::stray_click_does_not_select ... ok
+test overlay::tests::space_switches_to_window_picking ... ok
+
+test result: ok. 82 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.42s
+
+     Running unittests src\main.rs (target\debug\build\cropmark/1bb3d940bbe2f3f9\out\cropmark-1bb3d940bbe2f3f9.exe)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests\editor.rs (target\debug\build\cropmark/89d847bec7d21c8b\out\editor-89d847bec7d21c8b.exe)
+
+running 40 tests
+test a_new_capture_resets_the_file_type_and_naming ... ok
+test a_click_without_a_drag_draws_nothing_and_leaves_no_undo_step ... ok
+test a_long_capture_opens_readable_at_the_top_instead_of_as_a_sliver ... ok
+test a_name_windows_would_reject_is_cleaned_and_an_empty_one_keeps_the_old_name ... ok
+test a_save_writes_the_whole_picture_even_with_a_marquee ... ok
+test a_second_escape_at_the_save_question_leaves_without_saving ... ok
+test abandoning_empty_text_leaves_nothing_behind ... ok
+test an_opened_file_is_saved_as_a_separate_edited_copy ... ok
+test an_ordinary_capture_still_zooms_with_the_wheel ... ok
+test an_untouched_picture_makes_way_for_the_next_one_straight_away ... ok
+test annotations_appear_in_the_exported_image ... ok
+test cancelling_the_question_keeps_the_current_picture ... ok
+test by_default_copying_is_the_last_step_and_closes_the_editor ... ok
+test closing_an_edited_picture_offers_to_save_it_under_a_name ... ok
+test copy_then_close_still_offers_to_save_edits_first ... ok
+test copy_with_a_marquee_copies_only_that_region ... ok
+test copying_can_minimise_or_leave_the_editor_alone_instead ... ok
+test counters_number_themselves ... ok
+test ctrl_o_and_ctrl_shift_v_ask_the_shell_to_open_something ... ok
+test drawing_adds_an_item_and_undo_redo_round_trips ... ok
+test each_tool_remembers_its_own_colour ... ok
+test escape_can_be_set_to_close_without_copying ... ok
+test escape_closes_whatever_the_copy_setting_says ... ok
+test escape_on_an_untouched_capture_copies_and_closes ... ok
+test keep_editing_dismisses_the_question_and_changes_nothing ... ok
+test marquee_then_enter_crops_and_undo_restores ... ok
+test ruler_scan_stops_at_colour_edges ... ok
+test never_ask_lets_the_new_picture_in_without_saving ... ok
+test ocr_uses_the_marquee_when_there_is_one ... ok
+test opening_another_picture_over_unsaved_edits_asks_first ... ok
+test shift_constrains_lines_to_45_degrees ... ok
+test text_tool_types_edits_and_commits ... ok
+test saving_first_means_closing_asks_nothing ... ok
+test the_close_setting_decides_what_happens_to_edits_when_another_picture_opens ... ok
+test the_copy_button_finishes_the_same_way_as_the_shortcut ... ok
+test the_close_behaviour_can_be_always_save_or_never_ask ... ok
+test the_selected_shape_can_be_moved_resized_and_deleted ... ok
+test the_wheel_and_paging_keys_scroll_a_long_capture_and_stop_at_its_ends ... ok
+test wheel_zooms_about_the_cursor ... ok
+test the_name_question_for_an_opened_file_suggests_the_edited_copy ... ok
+
+test result: ok. 40 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.43s
+
+     Running tests\ocr_windows.rs (target\debug\build\cropmark/16b383c4be6a620a\out\ocr_windows-16b383c4be6a620a.exe)
+
+running 2 tests
+test a_blank_image_yields_no_text ... ok
+OCR result: "Quarterly revenue grew 18 percent\r\nInvoice number 4539 1488"
+test recognises_text_rendered_at_screen_size ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.29s
+
+     Running tests\settings_ui.rs (target\debug\build\cropmark/a3886b139a7d6112\out\settings_ui-a3886b139a7d6112.exe)
+
+running 12 tests
+test a_shortcut_is_recorded_from_the_next_key_press ... ok
+test an_available_update_can_be_installed_from_the_about_page ... ok
+test check_now_asks_the_shell_to_look_for_an_update ... ok
+test escape_closes_the_window_unless_a_shortcut_is_being_recorded ... ok
+test recording_can_be_cancelled_or_used_to_clear ... ok
+test start_with_windows_is_requested_not_assumed ... ok
+test folders_can_be_added_once_and_removed ... ok
+test taking_a_combination_frees_the_shortcut_that_had_it ... ok
+test the_close_behaviour_is_a_three_way_choice ... ok
+test toggles_flip_their_setting_and_report_a_change ... ok
+test the_about_page_offers_install_or_uninstall_to_match_the_state ... ok
+test what_happens_after_copying_is_a_three_way_choice ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.47s
+
+     Running tests\wic_windows.rs (target\debug\build\cropmark/e01a40a8c4108330\out\wic_windows-e01a40a8c4108330.exe)
+
+running 4 tests
+test something_that_is_not_a_picture_is_refused_with_a_message ... ok
+test a_bmp_file_is_read_exactly ... ok
+test a_photo_that_asks_to_be_turned_is_opened_upright ... ok
+test a_jpeg_written_by_cropmark_is_read_back_by_windows ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+   Doc-tests cropmark
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
