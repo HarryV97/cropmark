@@ -16,8 +16,9 @@ carried over automatically (settings, start with Windows, and the old copy is as
 
 ## Download
 
-The newest build is on the repository's **Releases** page: one file, `cropmark.exe`. It is rebuilt
-automatically from every push to `main`.
+The newest build is the latest release on the repository's **Releases** page
+(`https://github.com/HarryV97/cropmark/releases/latest`): one file, `cropmark.exe`. A new build is
+published automatically for every push to `main`.
 
 The executable is not code-signed, so the first time you run it Windows shows "Windows protected
 your PC". Choose *More info*, then *Run anyway*.
@@ -44,7 +45,7 @@ copy you are running.
 
 ## Status
 
-Version 0.7. Capture (including scrolling capture), opening existing pictures, annotate, save,
+Version 0.7.1. Capture (including scrolling capture), opening existing pictures, annotate, save,
 copy, text recognition, settings, installing and self-updating all work.
 
 How it has been verified: the unit and behaviour tests pass on Linux and on a Windows runner
@@ -215,14 +216,27 @@ Settings are stored in `%APPDATA%\Cropmark\settings.json`.
 ### Updates
 
 Cropmark looks for a newer build shortly after it starts and once a day after that. When there is
-one it shows a notification and adds an *Install update* item to the tray menu. Choosing it
-downloads the new program file, checks it against the published SHA-256 checksum, swaps it in
-and restarts Cropmark. Nothing is downloaded or installed until you choose that. Settings → About
-has the switch, a *Check now* button and the same *Install update* button.
+one it shows a notification and adds an *Install update* item to the tray menu. Nothing is
+downloaded or installed until you choose that. Settings → About has the switch, a *Check now*
+button and the same *Install update* button.
 
-The check downloads a small `version.json` published with each release. By default that is this
-repository's latest release. `update_url` in `settings.json` can point the check at a copy hosted
-elsewhere; that copy must then name the program file (`exe`) and its checksum (`sha256`).
+Installing an update:
+
+1. looks up the newest build again, since what an earlier check found may be out of date,
+2. downloads that build's program file and checks that it is a Windows program and matches the
+   SHA-256 checksum published with it,
+3. tries again, up to three times, if the connection drops or a new build appears mid-download,
+4. replaces the program file (putting the old one back if that fails) and restarts Cropmark.
+
+If anything goes wrong, or the download takes more than three minutes, nothing is changed and
+the update stays on offer. With the editor open, the new version takes effect at the next start
+instead of restarting straight away.
+
+Every build has its own release, which never changes once published; the ten newest are kept.
+The check reads `version.json` from the latest of them, and that file names the program file of
+its own release, so the two always match. `update_url` in `settings.json` can point the check at
+a copy hosted elsewhere; that copy must then name the program file (`exe`) and its checksum
+(`sha256`).
 
 ### Command line
 

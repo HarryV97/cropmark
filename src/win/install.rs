@@ -246,11 +246,25 @@ pub fn swap_in(new_file: &Path) -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let old = exe.with_file_name(OLD_EXE_NAME);
     let _ = std::fs::remove_file(&old);
-    std::fs::rename(&exe, &old).map_err(|e| format!("the program file could not be replaced: {e}"))?;
-    if let Err(e) = std::fs::copy(new_file, &exe) {
+    // An antivirus scan of a freshly downloaded program can hold it for a moment; keep trying
+    // for a few seconds before calling it a failure.
+    let retry = |what: &mut dyn FnMut() -> std::io::Result<()>| -> std::io::Result<()> {
+        let mut result = what();
+        for _ in 0..20 {
+            if result.is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            result = what();
+        }
+        result
+    };
+    retry(&mut || std::fs::rename(&exe, &old)).map_err(|e| format!("The program file could not be replaced ({e})"))?;
+    if let Err(e) = retry(&mut || std::fs::copy(new_file, &exe).map(|_| ())) {
         // Put the working copy back rather than leave nothing under the real name.
+        let _ = std::fs::remove_file(&exe);
         let _ = std::fs::rename(&old, &exe);
-        return Err(format!("the new version could not be put in place: {e}"));
+        return Err(format!("The new version could not be put in place ({e})"));
     }
     let _ = std::fs::remove_file(new_file);
     strip_download_mark(&exe);

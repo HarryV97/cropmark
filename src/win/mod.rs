@@ -24,8 +24,7 @@ use cropmark::font::Fonts;
 use cropmark::geom::RectI;
 use cropmark::image::Image;
 use cropmark::settings::{parse_hotkey, HotkeyId, Hotkeys, Settings};
-use cropmark::sha256::sha256_hex;
-use cropmark::update::{describe, is_newer, parse_manifest, UpdateInfo, UpdateStatus};
+use cropmark::update::{describe, is_newer, parse_manifest, FetchError, Fetched, UpdateInfo, UpdateStatus};
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -84,6 +83,9 @@ const TIMER_UPDATE_SOON: usize = 2;
 const TIMER_UPDATE_DAILY: usize = 3;
 const TIMER_CLEANUP: usize = 4;
 const TIMER_HINT: usize = 5;
+const TIMER_INSTALL_LIMIT: usize = 6;
+/// Longest an update install may take before it is abandoned. The program is under 2 MB.
+const INSTALL_TIME_LIMIT_MS: u32 = 3 * 60 * 1000;
 const FIRST_UPDATE_CHECK_MS: u32 = 20_000;
 const DAY_MS: u32 = 24 * 60 * 60 * 1000;
 
@@ -156,6 +158,8 @@ pub struct App {
     update_announced: Option<(String, u64)>,
     /// The update being downloaded, so it can be offered again if that fails.
     pending_update: Option<UpdateInfo>,
+    /// Numbers each install attempt, so a result arriving after a time-out is recognised as stale.
+    install_attempt: u64,
     /// Program to start (with arguments) as this one exits: the installed copy after an
     /// install, or the new version after an update.
     relaunch: Option<(PathBuf, Vec<String>)>,
@@ -803,6 +807,14 @@ unsafe fn ocr_done(main: HWND, result: Result<String, String>) {
 
 // ---- updates ------------------------------------------------------------------------------
 
+/// A temporary file name no other download in this run is using. Checking and installing can
+/// overlap, and a shared name would let one download overwrite the other.
+fn temp_download_path(ext: &str) -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    std::env::temp_dir().join(format!("cropmark-update-{}-{n}.{ext}", std::process::id()))
+}
+
 /// Download `url` to `dest`. Only secure web addresses are accepted, plus this machine itself,
 /// which is how the update path is tested.
 fn download(url: &str, dest: &Path) -> Result<(), String> {
@@ -811,7 +823,7 @@ fn download(url: &str, dest: &Path) -> Result<(), String> {
         return Err("the update address must start with https://".into());
     }
     // A changing query string keeps Windows from answering out of its download cache.
-    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
     let full = format!("{url}{}t={stamp}", if url.contains('?') { '&' } else { '?' });
     let hr = unsafe {
         CoInitializeEx(null(), COINIT_MULTITHREADED as u32);
@@ -821,13 +833,14 @@ fn download(url: &str, dest: &Path) -> Result<(), String> {
     };
     if hr != 0 {
         let _ = std::fs::remove_file(dest);
-        return Err("the update address could not be reached".into());
+        // The code helps if someone reports the problem; the words are for everyone else.
+        return Err(format!("the server could not be reached, error {:08X}", hr as u32));
     }
     Ok(())
 }
 
 fn fetch_manifest(url: &str) -> Result<UpdateInfo, String> {
-    let tmp = std::env::temp_dir().join(format!("cropmark-update-{}.json", std::process::id()));
+    let tmp = temp_download_path("json");
     download(url, &tmp)?;
     let too_big = std::fs::metadata(&tmp).map(|m| m.len() > 64 * 1024).unwrap_or(true);
     let text = if too_big { Err(()) } else { std::fs::read_to_string(&tmp).map_err(|_| ()) };
@@ -835,29 +848,56 @@ fn fetch_manifest(url: &str) -> Result<UpdateInfo, String> {
     parse_manifest(&text.map_err(|_| "no update information was found at the update address".to_string())?)
 }
 
-/// Download the new program file and make sure it is byte-for-byte what was published.
-fn fetch_program(url: &str, sha256: &str) -> Result<PathBuf, String> {
-    let tmp = std::env::temp_dir().join(format!("cropmark-update-{}.exe", std::process::id()));
-    download(url, &tmp)?;
-    let bytes = std::fs::read(&tmp).map_err(|e| e.to_string())?;
-    if sha256_hex(&bytes) != sha256 {
-        let _ = std::fs::remove_file(&tmp);
-        return Err("the download did not match the published version. Try again in a minute.".into());
+/// The updater's view of the network.
+struct Net {
+    manifest_url: String,
+}
+
+impl cropmark::update::Source for Net {
+    fn manifest(&self) -> Result<UpdateInfo, String> {
+        fetch_manifest(&self.manifest_url)
     }
-    Ok(tmp)
+
+    fn download(&self, url: &str) -> Result<Vec<u8>, String> {
+        let tmp = temp_download_path("download");
+        download(url, &tmp)?;
+        let bytes = std::fs::read(&tmp).map_err(|e| e.to_string());
+        let _ = std::fs::remove_file(&tmp);
+        bytes
+    }
+
+    fn pause(&self, attempt: u32) {
+        std::thread::sleep(std::time::Duration::from_secs(2 * attempt as u64));
+    }
+}
+
+/// What an install attempt came to, as posted back from its worker thread.
+enum Installed {
+    /// A verified program file, written to a temporary path, and the release it belongs to.
+    Ready(UpdateInfo, PathBuf),
+    UpToDate,
+    Failed(FetchError),
+}
+
+fn update_url() -> String {
+    app(|a| {
+        let url = a.settings.update_url.trim();
+        if url.is_empty() { DEFAULT_UPDATE_URL.to_string() } else { url.to_string() }
+    })
 }
 
 /// Look for a newer build on a worker thread; the result arrives as `WM_UPDATE_DONE`.
 pub unsafe fn check_updates() {
+    let url = update_url();
     let started = app(|a| {
-        if a.update == UpdateStatus::Checking {
+        // A check would overwrite the status an install in progress is reporting.
+        if matches!(a.update, UpdateStatus::Checking | UpdateStatus::Installing(_)) {
             return None;
         }
         a.update = UpdateStatus::Checking;
-        let url = a.settings.update_url.trim();
-        Some((a.main as isize, if url.is_empty() { DEFAULT_UPDATE_URL.to_string() } else { url.to_string() }))
+        Some(a.main as isize)
     });
-    let Some((main, url)) = started else { return };
+    let Some(main) = started else { return };
     settings_win::refresh_update();
     std::thread::spawn(move || {
         let ptr = Box::into_raw(Box::new(fetch_manifest(&url)));
@@ -870,6 +910,10 @@ pub unsafe fn check_updates() {
 }
 
 unsafe fn update_done(result: Result<UpdateInfo, String>) {
+    if matches!(app(|a| a.update.clone()), UpdateStatus::Installing(_)) {
+        // An install started while this check was running; its outcome is what counts.
+        return;
+    }
     let status = match result {
         Ok(info) if is_newer(cropmark::VERSION, cropmark::build_number(), &info) => UpdateStatus::Available(info),
         Ok(_) => UpdateStatus::UpToDate,
@@ -893,28 +937,40 @@ unsafe fn update_done(result: Result<UpdateInfo, String>) {
     settings_win::refresh_update();
 }
 
-/// Download the available update on a worker thread, check it, and (in `update_ready`) swap it
-/// in and restart. Only ever runs because the user asked for it.
+/// Download the newest build on a worker thread, verify it, and (in `update_ready`) swap it in
+/// and restart. Only ever runs because the user asked for it.
+///
+/// What an earlier check announced is used only for the progress text: the worker looks up the
+/// release information again, because a newer build may have been published since.
 pub unsafe fn install_update() {
-    let info = match app(|a| a.update.clone()) {
+    let announced = match app(|a| a.update.clone()) {
         UpdateStatus::Available(info) => info,
         _ => return,
     };
-    if info.sha256.is_empty() {
-        // No checksum was published, so a download could not be verified: leave it to the user.
-        open_update_page();
-        return;
-    }
-    let url = if info.exe.is_empty() { DEFAULT_EXE_URL.to_string() } else { info.exe.clone() };
-    let want = info.sha256.clone();
-    let main = app(|a| {
-        a.update = UpdateStatus::Installing(describe(&info.version, info.build));
-        a.pending_update = Some(info);
-        a.main as isize
+    let url = update_url();
+    let (main, attempt) = app(|a| {
+        a.update = UpdateStatus::Installing(describe(&announced.version, announced.build));
+        a.pending_update = Some(announced);
+        a.install_attempt += 1;
+        (a.main as isize, a.install_attempt)
     });
     settings_win::refresh_update();
+    // However the network behaves, the app must not sit on "Installing…" for ever.
+    SetTimer(main as HWND, TIMER_INSTALL_LIMIT, INSTALL_TIME_LIMIT_MS, None);
     std::thread::spawn(move || {
-        let ptr = Box::into_raw(Box::new(fetch_program(&url, &want)));
+        let net = Net { manifest_url: url };
+        let outcome = match cropmark::update::fetch_update(&net, cropmark::VERSION, cropmark::build_number(), DEFAULT_EXE_URL) {
+            Ok(Fetched::Ready(info, bytes)) => {
+                let path = temp_download_path("exe");
+                match std::fs::write(&path, &bytes) {
+                    Ok(()) => Installed::Ready(info, path),
+                    Err(e) => Installed::Failed(FetchError::Unreachable(format!("it could not be stored: {e}"))),
+                }
+            }
+            Ok(Fetched::UpToDate) => Installed::UpToDate,
+            Err(e) => Installed::Failed(e),
+        };
+        let ptr = Box::into_raw(Box::new((attempt, outcome)));
         unsafe {
             if PostMessageW(main as HWND, WM_UPDATE_READY, 0, ptr as isize) == 0 {
                 drop(Box::from_raw(ptr));
@@ -923,31 +979,70 @@ pub unsafe fn install_update() {
     });
 }
 
-unsafe fn update_ready(main: HWND, result: Result<PathBuf, String>) {
-    let info = app(|a| a.pending_update.take());
-    match result.and_then(|tmp| install::swap_in(&tmp)) {
-        Ok(exe) => {
-            if app(|a| a.editor.is_null()) {
-                app(|a| a.relaunch = Some((exe, vec!["--updated".into()])));
-                DestroyWindow(main);
-            } else {
-                // Restarting now would throw away whatever is open in the editor.
-                app(|a| a.update = UpdateStatus::UpToDate);
-                settings_win::refresh_update();
-                notify("The update is installed", "It takes effect the next time Cropmark starts.");
-            }
+/// Put the update back on offer after an install that did not happen.
+unsafe fn install_abandoned(title: &str, message: &str) {
+    app(|a| a.update = a.pending_update.take().map_or(UpdateStatus::Unknown, UpdateStatus::Available));
+    settings_win::refresh_update();
+    notify(title, message);
+}
+
+unsafe fn update_ready(main: HWND, attempt: u64, outcome: Installed) {
+    let current = app(|a| a.install_attempt == attempt && matches!(a.update, UpdateStatus::Installing(_)));
+    if !current {
+        // An attempt that already timed out has finished after all: throw its file away.
+        if let Installed::Ready(_, path) = outcome {
+            let _ = std::fs::remove_file(path);
         }
-        Err(e) => {
-            app(|a| a.update = info.map_or(UpdateStatus::Unknown, UpdateStatus::Available));
-            settings_win::refresh_update();
-            // The reasons are written to follow "Could not check:", so they start in lower case.
-            let mut reason = e;
-            if let Some(first) = reason.get(0..1) {
-                reason = first.to_uppercase() + &reason[1..];
-            }
-            notify("The update was not installed", &reason);
-        }
+        return;
     }
+    KillTimer(main, TIMER_INSTALL_LIMIT);
+    match outcome {
+        Installed::Ready(_info, tmp) => match install::swap_in(&tmp) {
+            Ok(exe) => {
+                app(|a| a.pending_update = None);
+                if app(|a| a.editor.is_null()) {
+                    app(|a| a.relaunch = Some((exe, vec!["--updated".into()])));
+                    DestroyWindow(main);
+                } else {
+                    // Restarting now would throw away whatever is open in the editor.
+                    app(|a| a.update = UpdateStatus::UpToDate);
+                    settings_win::refresh_update();
+                    notify("The update is installed", "It takes effect the next time Cropmark starts.");
+                }
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&tmp);
+                install_abandoned("The update was not installed", &format!("{e}. The current version is unchanged."));
+            }
+        },
+        Installed::UpToDate => {
+            app(|a| {
+                a.update = UpdateStatus::UpToDate;
+                a.pending_update = None;
+            });
+            settings_win::refresh_update();
+            toast_win::show("Cropmark is already up to date");
+        }
+        Installed::Failed(FetchError::NoChecksum) => {
+            install_abandoned("The update was not installed", &FetchError::NoChecksum.message());
+            open_update_page();
+        }
+        Installed::Failed(e) => install_abandoned("The update was not installed", &e.message()),
+    }
+}
+
+/// The install has taken longer than any download of a few megabytes should.
+unsafe fn install_timed_out(main: HWND) {
+    KillTimer(main, TIMER_INSTALL_LIMIT);
+    if !matches!(app(|a| a.update.clone()), UpdateStatus::Installing(_)) {
+        return;
+    }
+    // Moving the counter on means a late result from that attempt is ignored when it arrives.
+    app(|a| a.install_attempt += 1);
+    install_abandoned(
+        "The update was not installed",
+        "The download took too long, so it was stopped. The current version is unchanged; try again later.",
+    );
 }
 
 // ---- installing ---------------------------------------------------------------------------
@@ -1163,7 +1258,8 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             0
         }
         WM_UPDATE_READY => {
-            update_ready(hwnd, *Box::from_raw(lp as *mut Result<PathBuf, String>));
+            let (attempt, outcome) = *Box::from_raw(lp as *mut (u64, Installed));
+            update_ready(hwnd, attempt, outcome);
             0
         }
         WM_TIMER => {
@@ -1181,6 +1277,7 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     KillTimer(hwnd, TIMER_CLEANUP);
                     install::remove_previous_version();
                 }
+                TIMER_INSTALL_LIMIT => install_timed_out(hwnd),
                 TIMER_HINT => {
                     KillTimer(hwnd, TIMER_HINT);
                     let settings = app(|a| {
@@ -1308,6 +1405,7 @@ pub fn run() {
                 hotkey_errors: Vec::new(),
                 update_announced: None,
                 pending_update: None,
+                install_attempt: 0,
                 relaunch: None,
                 reserved: HashSet::new(),
                 saver: saver::Saver::start(main, WM_SAVE_DONE),
